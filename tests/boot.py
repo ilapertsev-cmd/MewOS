@@ -44,6 +44,8 @@ def check(vm, monitor):
         expect(b"x"*1400+b"end-of-chain", b"cat disk/CHAIN.TXT")
         expect(b"cannot open", b"run motd")
         expect(b"vector=14 error=0x5", b"run bin/fault")
+        expect(b"vector=6 ", b"run bin/stress")
+        expect(b"128 cycles: frames + heap balanced")
         expect(b"Hello from a MewOS process!", b"run bin/hello")
         expect(b"pid=1 tid=1", b"ps")
         with socket.socket(socket.AF_UNIX) as s:

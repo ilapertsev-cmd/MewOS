@@ -24,15 +24,23 @@ pub fn direct(pa: u64) -> u64 {
 
 // Keep the free-list link in the released frame itself.
 struct Pool {
-    region: usize,
-    next: u64,
+    // Independent cursors: a large DMA request must not strand smaller tails.
+    next: [u64; 512],
     free: Option<u64>,
+    live: u64,
 }
 static POOL: Mutex<Pool> = Mutex::new(Pool {
-    region: 0,
-    next: 0,
+    next: [0; 512],
     free: None,
+    live: 0,
 });
+pub fn usage(heap: bool) -> u64 {
+    if heap {
+        HEAP.0.lock().used() as u64
+    } else {
+        POOL.lock().live
+    }
+}
 pub fn contiguous(n: u64) -> Option<u64> {
     let mut p = POOL.lock();
     let size = n.checked_mul(4096)?;
@@ -40,21 +48,18 @@ pub fn contiguous(n: u64) -> Option<u64> {
     if n == 1 {
         if let Some(a) = p.free {
             p.free = unsafe { (direct(a) as *const Option<u64>).read() };
+            p.live += 1;
             return Some(a);
         }
     }
-    for (i, e) in MAP.response()?.entries().iter().enumerate().skip(p.region) {
+    for (i, e) in MAP.response()?.entries().iter().enumerate() {
         if e.type_ != limine::memmap::MEMMAP_USABLE {
             continue;
         }
-        let start = if i == p.region {
-            p.next.max(e.base)
-        } else {
-            e.base
-        };
+        let start = p.next[i].max(e.base);
         if start.checked_add(size)? <= e.base + e.length {
-            p.region = i;
-            p.next = start + size;
+            p.next[i] = start + size;
+            p.live += n;
             return Some(start);
         }
     }
@@ -71,8 +76,10 @@ pub unsafe fn release(a: u64) {
     let mut p = POOL.lock();
     (direct(a) as *mut Option<u64>).write(p.free);
     p.free = Some(a);
+    p.live -= 1;
 }
 pub fn init() {
+    assert!(MAP.response().unwrap().entries().len() <= POOL.lock().next.len());
     let a = contiguous(512).expect("heap arena");
     unsafe { HEAP.0.lock().init(direct(a) as *mut u8, 2 << 20) }
     let x = page().unwrap();

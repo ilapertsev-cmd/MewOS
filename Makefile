@@ -2,7 +2,7 @@ LIMINE := ee5d29cd0a8034612dcd1df3f00052480db785c5
 OVMF ?= $(firstword $(wildcard /usr/share/OVMF/OVMF_CODE.fd /usr/share/OVMF/OVMF_CODE_4M.fd))
 CPUS ?= 2
 .PHONY: iso run test
-PROGRAMS := mewsh probe hello fault reply
+PROGRAMS := mewsh probe hello fault reply stress crash
 build/root/bin/%: user/%.rs user/api.rs
 	mkdir -p build/root/bin
 	rustc --edition 2021 --target x86_64-unknown-none -C opt-level=s -C relocation-model=static -C strip=symbols -o $@ $<
@@ -17,7 +17,8 @@ iso: $(addprefix build/root/bin/,$(PROGRAMS))
 	cp build/limine/BOOTX64.EFI build/iso/EFI/BOOT/
 	cp build/limine/limine-uefi-cd.bin build/limine/LICENSE limine.conf target/x86_64-unknown-none/release/mewkernel build/iso/
 	python3 -c 'import zlib;print("    module_cmdline: %08x"%zlib.crc32(open("build/iso/init.tar","rb").read()))' >> build/iso/limine.conf
-	xorriso -as mkisofs -quiet -e limine-uefi-cd.bin -no-emul-boot -isohybrid-gpt-basdat -o build/mew.iso build/iso
+	xorriso -as mkisofs -quiet -e limine-uefi-cd.bin -no-emul-boot -isohybrid-gpt-basdat -o build/mew.new.iso build/iso
+	mv build/mew.new.iso build/mew.iso
 
 build/disk.img: disk.txt Makefile
 	mkdir -p build

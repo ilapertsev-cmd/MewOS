@@ -6,9 +6,12 @@ const MASK: u64 = 0x000f_ffff_ffff_f000;
 const NX: u64 = 1 << 63;
 pub const STACK: u64 = 0x8000_0000;
 const LOW: u64 = 0x10000;
+const ANON: u64 = 0x4000_0000;
+const STRIDE: u64 = 0x80000;
 pub struct Space {
     pub root: u64,
     owned: Vec<u64>,
+    regions: [u8; 16],
 }
 impl Drop for Space {
     fn drop(&mut self) {
@@ -22,6 +25,60 @@ fn slot(table: u64, v: u64, level: u32) -> *mut u64 {
     (direct(table) + 8 * ((v >> (12 + level * 9)) & 511)) as *mut u64
 }
 impl Space {
+    // Only the BSP executes userspace; no other CPU can cache this CR3.
+    fn remove(&mut self, v: u64) {
+        let mut tables = [0; 4];
+        tables[3] = self.root;
+        unsafe {
+            for level in (1..=3).rev() {
+                tables[level - 1] = slot(tables[level], v, level as u32).read() & MASK;
+            }
+            for (level, &table) in tables.iter().enumerate() {
+                let entry = slot(table, v, level as u32);
+                let frame = entry.replace(0) & MASK;
+                x86_64::instructions::tlb::flush(x86_64::VirtAddr::new(v));
+                let i = self.owned.iter().position(|&a| a == frame).unwrap();
+                self.owned.swap_remove(i);
+                release(frame);
+                if level == 3 || (0..512).any(|i| (direct(table) as *const u64).add(i).read() != 0)
+                {
+                    break;
+                }
+            }
+        }
+    }
+    pub fn allocate(&mut self, len: u64) -> Option<u64> {
+        let count = len.div_ceil(4096);
+        if !(1..=64).contains(&count) {
+            return None;
+        }
+        let index = self.regions.iter().position(|&n| n == 0)?;
+        let addr = ANON + index as u64 * STRIDE;
+        for i in 0..count {
+            if self.map(addr + i * 4096, NX | 2).is_none() {
+                for j in 0..i {
+                    self.remove(addr + j * 4096)
+                }
+                return None;
+            }
+        }
+        self.regions[index] = count as u8;
+        Some(addr)
+    }
+    pub fn free(&mut self, addr: u64) -> Option<()> {
+        let offset = addr.checked_sub(ANON)?;
+        if !offset.is_multiple_of(STRIDE) {
+            return None;
+        }
+        let n = core::mem::take(self.regions.get_mut((offset / STRIDE) as usize)?);
+        if n == 0 {
+            return None;
+        }
+        for i in 0..n {
+            self.remove(addr + u64::from(i) * 4096)
+        }
+        Some(())
+    }
     fn frame(&mut self) -> Option<u64> {
         let p = page()?;
         self.owned.push(p);
@@ -122,6 +179,7 @@ impl Space {
         let mut s = Space {
             root,
             owned: alloc::vec![root],
+            regions: [0; 16],
         };
         let old = Cr3::read().0.start_address().as_u64();
         unsafe {

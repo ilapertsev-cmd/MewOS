@@ -171,6 +171,9 @@ impl Scheduler {
             14 => {
                 t.p.lock().files.get_mut(f.di as usize)?.take()?;
             }
+            16 => return Some(crate::mem::usage(f.di != 0)),
+            17 => return t.p.lock().space.allocate(f.di),
+            18 => t.p.lock().space.free(f.di)?,
             _ => return None,
         }
         Some(0)
@@ -199,7 +202,8 @@ extern "C" fn dispatch(f: &mut Frame) -> *mut Frame {
     }
     let mut s = S.lock();
     let fault = f.vector < 32;
-    let exit = fault || (f.vector == 128 && f.ax == 0);
+    let group = fault || (f.vector == 128 && f.ax == 19);
+    let exit = group || (f.vector == 128 && f.ax == 0);
     if fault {
         log!(
             "fault tid={} vector={} error={:#x} rip={:#x} cr2={:?}",
@@ -234,8 +238,17 @@ extern "C" fn dispatch(f: &mut Frame) -> *mut Frame {
             let mut p = old.p.lock();
             p.stacks &= !old.slot;
         }
-        for t in s.q.iter_mut() {
-            if t.waiting_for == Some(old.tid) {
+        if group {
+            // Hold old.p until activate() has switched away from the dying CR3.
+            s.q.retain(|t| !Arc::ptr_eq(&t.p, &old.p));
+        }
+        for i in 0..s.q.len() {
+            if s.q[i]
+                .waiting_for
+                .is_some_and(|id| !s.q.iter().any(|t| t.tid == id))
+            {
+                let t = &mut s.q[i];
+                t.f.ax = if fault { 128 + f.vector } else { 0 };
                 t.waiting_for = None;
             }
         }
