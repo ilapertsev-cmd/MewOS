@@ -33,6 +33,7 @@ struct Process {
     space: Space,
     stacks: u16,
     files: [Option<vfs::Handle>; 8],
+    client: crate::net::Client,
 }
 struct Thread {
     tid: u64,
@@ -66,6 +67,7 @@ impl Scheduler {
                 space,
                 stacks: 0,
                 files: core::array::from_fn(|_| None),
+                client: crate::net::Client::default(),
             })),
             ip,
         )
@@ -188,6 +190,22 @@ impl Scheduler {
             17 => return t.p.lock().space.allocate(f.di),
             18 => t.p.lock().space.free(f.di)?,
             23 => return Some(arch::cpu() as u64),
+            24 => {
+                let mut p = t.p.lock();
+                let Process { space, client, .. } = &mut *p;
+                let name = core::str::from_utf8(space.bytes(f.di, f.si)?).ok()?;
+                return client.resolve(name);
+            }
+            26 => t.p.lock().client.connect(f.di, f.si)?,
+            27 => {
+                let p = t.p.lock();
+                return p.client.send(p.space.bytes(f.di, f.si)?);
+            }
+            28 => {
+                let p = t.p.lock();
+                return p.client.recv(&p.space, f.di, f.si);
+            }
+            29 => t.p.lock().client = crate::net::Client::default(),
             21 => {
                 let mut p = t.p.lock();
                 let Process { space, files, .. } = &mut *p;

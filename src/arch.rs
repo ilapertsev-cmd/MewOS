@@ -146,7 +146,7 @@ fn lapic(reg: u64, val: u32) {
 }
 pub fn timer() {
     if cpu() == 0 {
-        TICKS.fetch_add(1, Relaxed);
+        crate::net::poll(TICKS.fetch_add(1, Relaxed) + 1);
     }
     lapic(0xb0, 0)
 }

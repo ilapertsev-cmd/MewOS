@@ -4,7 +4,7 @@ CPUS ?= 2
 .PHONY: iso run test
 PROGRAMS := mewsh probe hello fault reply stress crash iotest count
 RUST = rustc --edition 2021 --target x86_64-unknown-none -C opt-level=s -C relocation-model=static
-build/libmew.rlib build/libmew.a &: libmew/lib.rs libmew/posix.rs
+build/libmew.rlib build/libmew.a &: $(wildcard libmew/*.rs)
 	mkdir -p build
 	$(RUST) --crate-name mew --crate-type rlib,staticlib --out-dir build libmew/lib.rs
 build/root/bin/count: user/count.c libmew/mew.h build/libmew.a
@@ -40,7 +40,7 @@ build/disk.img: disk.txt Makefile
 
 MACHINE ?= pc
 DISK_MODE = readonly=on
-QEMU = qemu-system-x86_64 -machine $(MACHINE) -cpu max -m 256M -smp $(CPUS) -display none -serial stdio -no-reboot -drive if=pflash,format=raw,readonly=on,file=$(OVMF) -cdrom build/mew.iso -drive file=build/disk.img,format=raw,$(DISK_MODE),id=disk,if=none -device virtio-blk-pci,drive=disk,disable-modern=on
+QEMU = qemu-system-x86_64 -machine $(MACHINE) -cpu max -m 256M -smp $(CPUS) -display none -serial stdio -no-reboot -drive if=pflash,format=raw,readonly=on,file=$(OVMF) -cdrom build/mew.iso -drive file=build/disk.img,format=raw,$(DISK_MODE),id=disk,if=none -device virtio-blk-pci,drive=disk,disable-modern=on -netdev user,id=lan -device virtio-net-pci,netdev=lan,disable-modern=on
 run: DISK_MODE = snapshot=on
 run: iso build/disk.img
 	$(QEMU) -monitor none

@@ -63,6 +63,8 @@ mod block;
 mod fat;
 mod keyboard;
 mod mem;
+mod net;
+mod nic;
 mod pci;
 mod space;
 mod task;
@@ -92,5 +94,6 @@ pub extern "C" fn _start() -> ! {
     mem::init();
     arch::init();
     vfs::init();
+    net::init();
     task::start()
 }

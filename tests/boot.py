@@ -6,6 +6,18 @@ import subprocess
 import sys
 import tempfile
 import time
+import http.server
+import threading
+
+
+class Fixture(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        if self.path != "/check":
+            self.send_error(404)
+            return
+        self.send_response(200)
+        self.end_headers()
+        self.wfile.write(b"MewNet response: " + proof)
 
 
 def check(vm, monitor, mode):
@@ -39,6 +51,7 @@ def check(vm, monitor, mode):
             expect(b"AP checksum completed")
         expect(b"initramfs CRC32 OK")
         expect(b"FAT32 mounted")
+        expect(b"VirtIO Net MAC")
         expect(b"MewShell")
         expect(b"Ring3 preemption + IPC OK cpu=" + (b"1" if int(cpus)>1 else b"0"))
         if mode=="rw":
@@ -63,6 +76,15 @@ def check(vm, monitor, mode):
         expect(b"Hello from a MewOS process!", b"run bin/hello")
         expect(b"1413 bytes in CHAIN.TXT", b"run bin/count")
         expect(b"pid=1 tid=1", b"ps")
+        expect(b"HTTP/1.0 200", f"get 10.0.2.2:{httpd.server_port}/check".encode())
+        expect(b"MewNet response: " + proof)
+        expect(b"HTTP stream ended")
+        if os.getenv("MEW_INTERNET"):
+            expect(b"IPv4 resolved",b"get example.org/")
+            expect(b"HTTP/")
+            expect(b"Example Domain")
+            expect(b"HTTP stream ended")
+            print("PASS: external DNS + HTTP example.org")
         with socket.socket(socket.AF_UNIX) as s:
             s.connect(monitor)
             for key in ["h", "e", "l", "p", "ret"]:
@@ -87,7 +109,13 @@ def boot(args, tmp, mode):
 
 with tempfile.TemporaryDirectory() as tmp:
     args = sys.argv[1:]
-    boot(args,tmp,"ro")
+    proof = os.urandom(16).hex().encode()
+    with http.server.HTTPServer(("127.0.0.1",0), Fixture) as httpd:
+        threading.Thread(target=httpd.serve_forever,daemon=True).start()
+        try:
+            boot(args,tmp,"ro")
+        finally:
+            httpd.shutdown()
     image = tmp + "/fat.img"
     shutil.copyfile("build/disk.img",image)
     index = args.index("file=build/disk.img,format=raw,readonly=on,id=disk,if=none")

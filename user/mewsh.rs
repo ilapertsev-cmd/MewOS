@@ -23,7 +23,10 @@ fn cat(name: &[u8]) -> u64 {
 fn command(line: &[u8]) {
     let result = match line {
         b"" => return,
-        b"help" => return write(b"help ls cat PATH write PATH TEXT echo TEXT run PATH ps ticks\n"),
+        b"help" => return write(
+            b"help ls cat PATH write PATH TEXT echo TEXT run PATH ps ticks get HOST[:PORT]/path\n",
+        ),
+        _ if line.starts_with(b"get ") => return http::get(&line[4..]),
         _ if line.starts_with(b"write ") => {
             let Some(i) = line[6..].iter().position(|&b| b == b' ') else {
                 return write(b"write PATH TEXT\n");
