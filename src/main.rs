@@ -63,6 +63,7 @@ mod block;
 mod fat;
 mod keyboard;
 mod mem;
+mod pci;
 mod space;
 mod task;
 mod vfs;

@@ -35,15 +35,23 @@ pub fn read() -> Apic {
             (word(&r[16..]) as u64, 4)
         };
         let root = table(addr);
-        let madt = root[36..]
-            .chunks_exact(w)
-            .map(|a| {
-                let mut b = [0; 8];
-                b[..w].copy_from_slice(a);
-                table(u64::from_le_bytes(b))
+        let mut tables = root[36..].chunks_exact(w).map(|a| {
+            let mut b = [0; 8];
+            b[..w].copy_from_slice(a);
+            table(u64::from_le_bytes(b))
+        });
+        let ecam = tables.clone().find(|t| &t[..4] == b"MCFG").and_then(|t| {
+            t.get(44..)?.as_chunks::<16>().0.iter().find_map(|e| {
+                let base = u64::from_le_bytes(e[..8].try_into().ok()?);
+                (e[8..11] == [0, 0, 0]
+                    && base != 0
+                    && base.is_multiple_of(1 << 20)
+                    && base.checked_add((e[11] as u64 + 1) << 20)? <= 1 << 32)
+                    .then_some((base, e[11]))
             })
-            .find(|t| &t[..4] == b"APIC")
-            .expect("MADT");
+        });
+        crate::pci::scan(ecam);
+        let madt = tables.find(|t| &t[..4] == b"APIC").expect("MADT");
         let mut a = Apic {
             lapic: word(&madt[36..]) as u64,
             io: 0,

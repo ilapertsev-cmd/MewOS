@@ -31,6 +31,8 @@ def check(vm, monitor, mode):
         expect(b"MewKernel UEFI")
         expect(b"PMM recycle OK")
         expect(b"IDT int3 OK")
+        expect(b"PCI ECAM" if "q35" in sys.argv else b"PCI CF8")
+        expect(b"LAPIC calibrated")
         cpus = sys.argv[sys.argv.index("-smp")+1]
         expect(b"SMP online=" + cpus.encode())
         if int(cpus) > 1:

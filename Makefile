@@ -30,9 +30,11 @@ build/disk.img: disk.txt Makefile
 	mcopy -i build/disk.tmp build/chain.txt ::CHAIN.TXT
 	mv build/disk.tmp $@
 
-QEMU = qemu-system-x86_64 -machine pc -cpu max -m 256M -smp $(CPUS) -display none -serial stdio -no-reboot -drive if=pflash,format=raw,readonly=on,file=$(OVMF) -cdrom build/mew.iso -drive file=build/disk.img,format=raw,readonly=on,id=disk,if=none -device virtio-blk-pci,drive=disk,disable-modern=on
+MACHINE ?= pc
+DISK_MODE = readonly=on
+QEMU = qemu-system-x86_64 -machine $(MACHINE) -cpu max -m 256M -smp $(CPUS) -display none -serial stdio -no-reboot -drive if=pflash,format=raw,readonly=on,file=$(OVMF) -cdrom build/mew.iso -drive file=build/disk.img,format=raw,$(DISK_MODE),id=disk,if=none -device virtio-blk-pci,drive=disk,disable-modern=on
+run: DISK_MODE = snapshot=on
 run: iso build/disk.img
-	$(subst readonly=on$(comma)id=disk,snapshot=on$(comma)id=disk,$(QEMU)) -monitor none
-comma := ,
+	$(QEMU) -monitor none
 test: iso build/disk.img
 	python3 tests/boot.py $(QEMU)

@@ -21,94 +21,77 @@ struct Desc {
     flags: u16,
     next: u16,
 }
-/// # Safety
-/// Requires exclusive access to PCI configuration ports on the BSP.
-unsafe fn config(id: u32, off: u32) -> u32 {
-    Port::new(0xcf8).write(0x80000000 | id | off);
-    Port::new(0xcfc).read()
-}
 impl Disk {
     pub fn probe() -> Option<Self> {
         unsafe {
-            for dev in 0..256 {
-                let id = dev << 8;
-                if config(id, 0) != 0x1001_1af4 {
-                    continue;
-                }
-                let bar = config(id, 16);
-                if bar & 1 == 0 || bar > 0xffdf {
-                    return None;
-                }
-                let base = (bar & !3) as u16;
-                let cmd = config(id, 4) as u16;
-                Port::new(0xcfc).write(cmd | 5);
-                let mut status = Port::<u8>::new(base + 18);
-                status.write(0);
-                if status.read() != 0 {
-                    return None;
-                }
-                status.write(1);
-                status.write(3);
-                let features = Port::<u32>::new(base).read();
-                // Require FLUSH for writable media. Respect VIRTIO_BLK_F_RO.
-                Port::new(base + 4).write(features & ((1 << 5) | (1 << 9)));
-                Port::new(base + 14).write(0u16);
-                let size = Port::<u16>::new(base + 12).read();
-                if !(3..=1024).contains(&size) {
-                    return None;
-                }
-                let n = size as u64;
-                let offset = (18 * n + 6).next_multiple_of(4096);
-                let count = (offset + 8 * n + 6).div_ceil(4096);
-                let queue = contiguous(count)?;
-                let buf = page()?;
-                (direct(queue) as *mut u8).write_bytes(0, (4096 * count) as usize);
-                let used = direct(queue) + offset;
-                let desc = direct(queue) as *mut Desc;
-                desc.write(Desc {
-                    addr: buf,
-                    len: 16,
-                    flags: 1,
-                    next: 1,
-                });
-                desc.add(1).write(Desc {
-                    addr: buf + 16,
-                    len: 512,
-                    flags: 3,
-                    next: 2,
-                });
-                desc.add(2).write(Desc {
-                    addr: buf + 528,
-                    len: 1,
-                    flags: 2,
-                    next: 0,
-                });
-                // Suppress interrupts. All avail ring slots already point at descriptor 0.
-                ((direct(queue) + 16 * n) as *mut u16).write_volatile(1);
-                fence(SeqCst);
-                Port::new(base + 8).write(u32::try_from(queue >> 12).ok()?);
-                status.write(7);
-                let capacity = Port::<u32>::new(base + 20).read() as u64
-                    | (Port::<u32>::new(base + 24).read() as u64) << 32;
-                log!(
-                    "PCI 00:{:02x}.{} VirtIO Block sectors={}",
-                    dev >> 3,
-                    dev & 7,
-                    capacity
-                );
-                return Some(Self {
-                    base,
-                    queue,
-                    buf,
-                    size,
-                    idx: 0,
-                    used,
-                    capacity,
-                    writable: features & (1 << 5) == 0 && features & (1 << 9) != 0,
-                    failed: false,
-                });
+            let dev = crate::pci::devices().find(|d| d.id == 0x1001_1af4)?;
+            let base = dev.enable_io()?;
+            let mut status = Port::<u8>::new(base + 18);
+            status.write(0);
+            if status.read() != 0 {
+                return None;
             }
-            None
+            status.write(1);
+            status.write(3);
+            let features = Port::<u32>::new(base).read();
+            // Require FLUSH for writable media. Respect VIRTIO_BLK_F_RO.
+            Port::new(base + 4).write(features & ((1 << 5) | (1 << 9)));
+            Port::new(base + 14).write(0u16);
+            let size = Port::<u16>::new(base + 12).read();
+            if !(3..=1024).contains(&size) {
+                return None;
+            }
+            let n = size as u64;
+            let offset = (18 * n + 6).next_multiple_of(4096);
+            let count = (offset + 8 * n + 6).div_ceil(4096);
+            let queue = contiguous(count)?;
+            let buf = page()?;
+            (direct(queue) as *mut u8).write_bytes(0, (4096 * count) as usize);
+            let used = direct(queue) + offset;
+            let desc = direct(queue) as *mut Desc;
+            desc.write(Desc {
+                addr: buf,
+                len: 16,
+                flags: 1,
+                next: 1,
+            });
+            desc.add(1).write(Desc {
+                addr: buf + 16,
+                len: 512,
+                flags: 3,
+                next: 2,
+            });
+            desc.add(2).write(Desc {
+                addr: buf + 528,
+                len: 1,
+                flags: 2,
+                next: 0,
+            });
+            // Suppress interrupts. All avail ring slots already point at descriptor 0.
+            ((direct(queue) + 16 * n) as *mut u16).write_volatile(1);
+            fence(SeqCst);
+            Port::new(base + 8).write(u32::try_from(queue >> 12).ok()?);
+            status.write(7);
+            let capacity = Port::<u32>::new(base + 20).read() as u64
+                | (Port::<u32>::new(base + 24).read() as u64) << 32;
+            log!(
+                "PCI {:02x}:{:02x}.{} VirtIO Block sectors={}",
+                dev.bus,
+                dev.devfn >> 3,
+                dev.devfn & 7,
+                capacity
+            );
+            Some(Self {
+                base,
+                queue,
+                buf,
+                size,
+                idx: 0,
+                used,
+                capacity,
+                writable: features & (1 << 5) == 0 && features & (1 << 9) != 0,
+                failed: false,
+            })
         }
     }
     pub fn read(&mut self, lba: u64) -> Option<[u8; 512]> {
