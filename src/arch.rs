@@ -16,6 +16,23 @@ use x86_64::{
 };
 static LAPIC: AtomicU64 = AtomicU64::new(0);
 static ONLINE: AtomicU64 = AtomicU64::new(1);
+static QUANTUM: AtomicU64 = AtomicU64::new(0);
+pub fn cpu() -> usize {
+    let id = unsafe { ((LAPIC.load(Relaxed) + 0x20) as *const u32).read_volatile() } >> 24;
+    let mp = MP.response().unwrap();
+    if id == mp.bsp_lapic_id {
+        return 0;
+    }
+    1 + mp
+        .cpus()
+        .iter()
+        .filter(|c| c.lapic_id != mp.bsp_lapic_id)
+        .position(|c| c.lapic_id == id)
+        .unwrap()
+}
+pub fn count() -> usize {
+    ONLINE.load(Acquire) as usize
+}
 pub static TICKS: AtomicU64 = AtomicU64::new(0);
 
 fn stack() -> VirtAddr {
@@ -115,9 +132,7 @@ pub fn verify_archive(b: &'static [u8], expected: u32) {
     let actual = if ONLINE.load(Acquire) > 1 {
         *JOB.lock() = Some(b);
         lapic(0x300, 0xc0040); // fixed IPI to all excluding self
-        while RESULT.load(Acquire) == 0 {
-            core::hint::spin_loop()
-        }
+        wait_for(|| RESULT.load(Acquire) != 0, "archive IPI");
         log!("AP checksum completed");
         RESULT.load(Acquire) as u32
     } else {
@@ -130,7 +145,9 @@ fn lapic(reg: u64, val: u32) {
     unsafe { ((LAPIC.load(Relaxed) + reg) as *mut u32).write_volatile(val) }
 }
 pub fn timer() {
-    TICKS.fetch_add(1, Relaxed);
+    if cpu() == 0 {
+        TICKS.fetch_add(1, Relaxed);
+    }
     lapic(0xb0, 0)
 }
 extern "x86-interrupt" fn keyboard(_: InterruptStackFrame) {
@@ -144,8 +161,42 @@ unsafe extern "C" fn secondary(_: &limine::mp::MpInfo) -> ! {
     tables();
     lapic(0xf0, 0x1ff);
     ONLINE.fetch_add(1, Release);
-    loop {
-        x86_64::instructions::interrupts::enable_and_hlt()
+    arm_timer();
+    crate::task::secondary()
+}
+fn wait_for(condition: impl Fn() -> bool, name: &str) {
+    for _ in 0..50_000_000 {
+        if condition() {
+            return;
+        }
+        core::hint::spin_loop();
+    }
+    panic!("timeout: {name}")
+}
+// PIT channel 2, one-shot reference interval of approximately 10 ms.
+fn calibrate() -> u32 {
+    unsafe {
+        let mut speaker = Port::<u8>::new(0x61);
+        let old = speaker.read();
+        speaker.write(old & !3);
+        Port::new(0x43).write(0xb0u8);
+        let mut pit = Port::<u8>::new(0x42);
+        pit.write(11932u16 as u8);
+        pit.write((11932u16 >> 8) as u8);
+        lapic(0x3e0, 3);
+        lapic(0x320, 1 << 16 | 32);
+        lapic(0x380, u32::MAX);
+        speaker.write((old & !2) | 1);
+        for _ in 0..2_000_000 {
+            if speaker.read() & 32 != 0 {
+                let elapsed =
+                    u32::MAX - ((LAPIC.load(Relaxed) + 0x390) as *const u32).read_volatile();
+                speaker.write(old);
+                assert!(elapsed > 0);
+                return elapsed;
+            }
+        }
+        panic!("PIT calibration timeout")
     }
 }
 pub fn init() {
@@ -171,18 +222,23 @@ pub fn init() {
                 | if a.flags & 12 == 12 { 1 << 15 } else { 0 },
         );
     }
+    let quantum = calibrate();
+    log!("LAPIC calibrated: {} counts/10ms", quantum);
+    QUANTUM.store(quantum.into(), Release);
+    assert!(mp.cpus().len() <= 8, "maximum 8 CPUs");
     for cpu in mp.cpus() {
         if cpu.lapic_id != mp.bsp_lapic_id {
             cpu.bootstrap(secondary, 0)
         }
     }
-    while ONLINE.load(Acquire) != mp.cpus().len() as u64 {
-        core::hint::spin_loop()
-    }
+    wait_for(|| count() == mp.cpus().len(), "AP startup");
     log!("SMP online={}", ONLINE.load(Acquire));
+    arm_timer();
+}
+fn arm_timer() {
     lapic(0x3e0, 3);
     lapic(0x320, 0x20020);
-    lapic(0x380, 625000);
+    lapic(0x380, QUANTUM.load(Acquire) as u32);
     unsafe {
         x86_64::registers::model_specific::Efer::update(|f| {
             f.insert(x86_64::registers::model_specific::EferFlags::NO_EXECUTE_ENABLE)

@@ -38,7 +38,7 @@ def check(vm, monitor, mode):
         expect(b"initramfs CRC32 OK")
         expect(b"FAT32 mounted")
         expect(b"MewShell")
-        expect(b"Ring3 preemption + IPC OK")
+        expect(b"Ring3 preemption + IPC OK cpu=" + (b"1" if int(cpus)>1 else b"0"))
         if mode=="rw":
             expect(b"FAT32 write + seek OK", b"run bin/iotest")
             expect(b"saved\n", b"write disk/NOTE.TXT long-line")

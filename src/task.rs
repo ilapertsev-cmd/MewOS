@@ -29,6 +29,7 @@ pub struct Frame {
 }
 struct Process {
     pid: u64,
+    cpu: usize,
     space: Space,
     stacks: u16,
     files: [Option<vfs::Handle>; 8],
@@ -43,18 +44,25 @@ struct Thread {
 }
 struct Scheduler {
     next: u64,
+    next_cpu: usize,
+    running: [u64; 8],
     q: VecDeque<Thread>,
 }
 static S: Mutex<Scheduler> = Mutex::new(Scheduler {
     next: 1,
+    next_cpu: 0,
+    running: [0; 8],
     q: VecDeque::new(),
 });
 impl Scheduler {
     fn spawn(&mut self, name: &str) -> Option<u64> {
         let (space, ip) = Space::load(&vfs::get(name)?)?;
+        let cpu = self.next_cpu;
+        self.next_cpu = (cpu + 1) % arch::count();
         self.thread(
             Arc::new(Mutex::new(Process {
                 pid: self.next,
+                cpu,
                 space,
                 stacks: 0,
                 files: core::array::from_fn(|_| None),
@@ -148,7 +156,8 @@ impl Scheduler {
             6 => vfs::list(),
             7 => {
                 for task in &self.q {
-                    log!("pid={} tid={}", task.p.lock().pid, task.tid)
+                    let p = task.p.lock();
+                    log!("pid={} tid={} cpu={}", p.pid, task.tid, p.cpu)
                 }
             }
             8 => return self.thread(t.p.clone(), f.di),
@@ -178,6 +187,7 @@ impl Scheduler {
             16 => return Some(crate::mem::usage(f.di != 0)),
             17 => return t.p.lock().space.allocate(f.di),
             18 => t.p.lock().space.free(f.di)?,
+            23 => return Some(arch::cpu() as u64),
             21 => {
                 let mut p = t.p.lock();
                 let Process { space, files, .. } = &mut *p;
@@ -197,12 +207,31 @@ impl Scheduler {
         }
         Some(0)
     }
-    fn activate(&self) -> Frame {
-        let t = self.q.front().expect("last thread exited");
+    fn select(&mut self, cpu: usize) -> Option<Frame> {
+        let t = self
+            .q
+            .iter()
+            .find(|t| t.waiting_for.is_none() && t.p.lock().cpu == cpu)?;
+        self.running[cpu] = t.tid;
         let root = t.p.lock().space.root;
         unsafe { asm!("mov cr3, {}",in(reg)root,options(nostack)) }
-        t.f
+        Some(t.f)
     }
+}
+static BOOT_ROOT: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
+fn idle(cpu: usize) -> Frame {
+    loop {
+        unsafe { asm!("sti", "hlt", "cli", options(nostack)) }
+        if BOOT_ROOT.load(Ordering::Acquire) != 0 {
+            if let Some(frame) = S.lock().select(cpu) {
+                return frame;
+            }
+        }
+    }
+}
+pub fn secondary() -> ! {
+    let f = idle(arch::cpu());
+    unsafe { asm!("mov rsp, {}","jmp restore",in(reg)&f,options(noreturn)) }
 }
 #[no_mangle]
 extern "C" fn dispatch(f: &mut Frame) -> *mut Frame {
@@ -220,6 +249,10 @@ extern "C" fn dispatch(f: &mut Frame) -> *mut Frame {
         )
     }
     let mut s = S.lock();
+    let cpu = arch::cpu();
+    let current = s.running[cpu];
+    let index = s.q.iter().position(|t| t.tid == current).unwrap();
+    s.q.rotate_left(index);
     let fault = f.vector < 32;
     let group = fault || (f.vector == 128 && f.ax == 19);
     let exit = group || (f.vector == 128 && f.ax == 0);
@@ -244,7 +277,13 @@ extern "C" fn dispatch(f: &mut Frame) -> *mut Frame {
     } else if !exit && f.ax != 12 {
         f.ax = s.syscall(f).unwrap_or(u64::MAX);
         return f;
-    } else if !exit && s.q.len() == 1 {
+    } else if !exit
+        && !s
+            .q
+            .iter()
+            .skip(1)
+            .any(|t| t.waiting_for.is_none() && t.p.lock().cpu == cpu)
+    {
         drop(s);
         // Idle in kernel mode. A nested tick acknowledges the LAPIC only.
         unsafe { asm!("sti", "hlt", "cli", options(nostack)) }
@@ -279,19 +318,31 @@ extern "C" fn dispatch(f: &mut Frame) -> *mut Frame {
         s.q.rotate_left(1);
         None
     };
-    while s.q[0].waiting_for.is_some() {
-        s.q.rotate_left(1);
+    if let Some(next) = s.select(cpu) {
+        *f = next;
+        drop(old);
+    } else {
+        s.running[cpu] = 0;
+        unsafe { asm!("mov cr3, {}",in(reg)BOOT_ROOT.load(Ordering::Acquire),options(nostack)) }
+        drop(old);
+        drop(s);
+        *f = idle(cpu);
     }
-    *f = s.activate();
-    drop(old);
     f
 }
 pub fn start() -> ! {
     let mut s = S.lock();
     s.spawn("bin/mewsh").expect("shell ELF");
     s.spawn("bin/probe").expect("probe ELF");
-    let f = s.activate();
-    drop(s);
+    BOOT_ROOT.store(
+        x86_64::registers::control::Cr3::read()
+            .0
+            .start_address()
+            .as_u64(),
+        Ordering::Release,
+    );
+    let f = s.select(0).unwrap();
     log!("enter Ring 3");
+    drop(s);
     unsafe { asm!("mov rsp, {}","jmp restore",in(reg)&f,options(noreturn)) }
 }

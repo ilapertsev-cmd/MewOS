@@ -43,6 +43,12 @@ pub extern "C" fn _start() -> ! {
         call(15, child, 0);
         assert_eq!(call(10, 0, 0), 42);
     }
-    write(b"Ring3 preemption + IPC OK\n");
+    let cpu = call(23, 0, 0);
+    write(if cpu == 1 {
+        b"Ring3 preemption + IPC OK cpu=1\n"
+    } else {
+        assert_eq!(cpu, 0);
+        b"Ring3 preemption + IPC OK cpu=0\n"
+    });
     exit()
 }
