@@ -23,7 +23,19 @@ fn cat(name: &[u8]) -> u64 {
 fn command(line: &[u8]) {
     let result = match line {
         b"" => return,
-        b"help" => return write(b"help ls cat PATH echo TEXT run PATH ps ticks\n"),
+        b"help" => return write(b"help ls cat PATH write PATH TEXT echo TEXT run PATH ps ticks\n"),
+        _ if line.starts_with(b"write ") => {
+            let Some(i) = line[6..].iter().position(|&b| b == b' ') else {
+                return write(b"write PATH TEXT\n");
+            };
+            let fd = text(20, &line[6..6 + i]);
+            if fd == u64::MAX {
+                return write(b"create refused\n");
+            }
+            let ok = write_all(fd, &line[7 + i..]) && write_all(fd, b"\n");
+            call(14, fd, 0);
+            return write(if ok { b"saved\n" } else { b"write failed\n" });
+        }
         b"ls" => call(6, 0, 0),
         b"ps" => call(7, 0, 0),
         b"ticks" => {

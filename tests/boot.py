@@ -1,13 +1,14 @@
 import os
 import select
 import socket
+import shutil
 import subprocess
 import sys
 import tempfile
 import time
 
 
-def check(vm, monitor):
+def check(vm, monitor, mode):
     log = bytearray()
     deadline = time.monotonic() + 45
 
@@ -38,6 +39,17 @@ def check(vm, monitor):
         expect(b"FAT32 mounted")
         expect(b"MewShell")
         expect(b"Ring3 preemption + IPC OK")
+        if mode=="rw":
+            expect(b"FAT32 write + seek OK", b"run bin/iotest")
+            expect(b"saved\n", b"write disk/NOTE.TXT long-line")
+            expect(b"saved\n", b"write disk/NOTE.TXT durable")
+            expect(b"create refused", b"write motd blocked")
+            return
+        if mode=="reboot":
+            expect(b"durable\n",b"cat disk/NOTE.TXT")
+            expect(b"a"*510+b"test"+b"a"*1023,b"cat disk/TEST.TXT")
+            return
+        expect(b"create refused",b"write disk/DISK.TXT blocked")
         expect(b"bin/hello", b"ls")
         expect(b"Welcome to MewOS.", b"cat motd")
         expect(b"Read via VirtIO and FAT32.", b"cat disk/DISK.TXT")
@@ -60,11 +72,26 @@ def check(vm, monitor):
         raise
 
 
-with tempfile.TemporaryDirectory() as tmp:
-    monitor = tmp + "/monitor"
-    with subprocess.Popen(sys.argv[1:] + ["-monitor", "unix:" + monitor + ",server=on,wait=off"],
+def boot(args, tmp, mode):
+    monitor = tmp + "/monitor-" + mode
+    with subprocess.Popen(args + ["-monitor", "unix:" + monitor + ",server=on,wait=off"],
                           stdin=subprocess.PIPE, stdout=subprocess.PIPE) as vm:
         try:
-            check(vm, monitor)
+            check(vm, monitor,mode)
         finally:
             vm.kill()
+
+
+with tempfile.TemporaryDirectory() as tmp:
+    args = sys.argv[1:]
+    boot(args,tmp,"ro")
+    image = tmp + "/fat.img"
+    shutil.copyfile("build/disk.img",image)
+    index = args.index("file=build/disk.img,format=raw,readonly=on,id=disk,if=none")
+    args[index] = f"file={image},format=raw,id=disk,if=none"
+    boot(args,tmp,"rw")
+    subprocess.run(["fsck.fat","-n",image],check=True)
+    assert subprocess.check_output(["mtype","-i",image,"::NOTE.TXT"])==b"durable\n"
+    args[index] += ",readonly=on"
+    boot(args,tmp,"reboot")
+    print("PASS: FAT32 create, seek, truncate, fsck and persistence after reboot")

@@ -16,6 +16,19 @@ pub fn read(fd: u64, b: &mut [u8]) -> u64 {
     }
     n
 }
+pub fn write_all(fd: u64, mut b: &[u8]) -> bool {
+    while !b.is_empty() {
+        let mut n = 21u64;
+        unsafe {
+            core::arch::asm!("int 0x80",inout("rax")n,in("rdi")fd,in("rsi")b.as_ptr(),in("rdx")b.len())
+        }
+        if n == 0 || n > b.len() as u64 {
+            return false;
+        }
+        b = &b[n as usize..];
+    }
+    true
+}
 pub fn exit() -> ! {
     call(0, 0, 0);
     loop {

@@ -116,7 +116,7 @@ impl Scheduler {
     fn syscall(&mut self, f: &Frame) -> Option<u64> {
         let t = self.q.front()?;
         match f.ax {
-            1 | 4 | 5 => {
+            1 | 4 | 5 | 20 => {
                 let mut p = t.p.lock();
                 let s = core::str::from_utf8(p.space.bytes(f.di, f.si)?).ok()?;
                 match f.ax {
@@ -127,8 +127,12 @@ impl Scheduler {
                         return self.spawn(&name);
                     }
                     _ => {
-                        let handle = vfs::Handle::open(s)?;
                         let fd = p.files.iter().position(Option::is_none)?;
+                        let handle = if f.ax == 20 {
+                            vfs::Handle::create(s)?
+                        } else {
+                            vfs::Handle::open(s)?
+                        };
                         p.files[fd] = Some(handle);
                         return Some(fd as u64);
                     }
@@ -174,6 +178,21 @@ impl Scheduler {
             16 => return Some(crate::mem::usage(f.di != 0)),
             17 => return t.p.lock().space.allocate(f.di),
             18 => t.p.lock().space.free(f.di)?,
+            21 => {
+                let mut p = t.p.lock();
+                let Process { space, files, .. } = &mut *p;
+                let bytes = space.bytes(f.si, f.dx.min(512))?;
+                return files.get_mut(f.di as usize)?.as_mut()?.write(bytes);
+            }
+            22 => {
+                return t
+                    .p
+                    .lock()
+                    .files
+                    .get_mut(f.di as usize)?
+                    .as_mut()?
+                    .seek(f.si as usize)
+            }
             _ => return None,
         }
         Some(0)

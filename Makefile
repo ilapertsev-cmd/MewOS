@@ -2,7 +2,7 @@ LIMINE := ee5d29cd0a8034612dcd1df3f00052480db785c5
 OVMF ?= $(firstword $(wildcard /usr/share/OVMF/OVMF_CODE.fd /usr/share/OVMF/OVMF_CODE_4M.fd))
 CPUS ?= 2
 .PHONY: iso run test
-PROGRAMS := mewsh probe hello fault reply stress crash
+PROGRAMS := mewsh probe hello fault reply stress crash iotest
 build/root/bin/%: user/%.rs user/api.rs
 	mkdir -p build/root/bin
 	rustc --edition 2021 --target x86_64-unknown-none -C opt-level=s -C relocation-model=static -C strip=symbols -o $@ $<
@@ -32,6 +32,7 @@ build/disk.img: disk.txt Makefile
 
 QEMU = qemu-system-x86_64 -machine pc -cpu max -m 256M -smp $(CPUS) -display none -serial stdio -no-reboot -drive if=pflash,format=raw,readonly=on,file=$(OVMF) -cdrom build/mew.iso -drive file=build/disk.img,format=raw,readonly=on,id=disk,if=none -device virtio-blk-pci,drive=disk,disable-modern=on
 run: iso build/disk.img
-	$(QEMU) -monitor none
+	$(subst readonly=on$(comma)id=disk,snapshot=on$(comma)id=disk,$(QEMU)) -monitor none
+comma := ,
 test: iso build/disk.img
 	python3 tests/boot.py $(QEMU)

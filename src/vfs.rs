@@ -9,13 +9,13 @@ pub struct Handle {
 }
 enum Node {
     Archive(&'static [u8]),
-    Disk(u64, usize),
+    Disk(alloc::string::String, bool),
 }
 impl Handle {
     pub fn open(path: &str) -> Option<Self> {
         let node = if path.starts_with("disk/") {
-            let &(c, size) = DISK.lock().as_ref()?.files.get(path)?;
-            Node::Disk(c, size)
+            DISK.lock().as_ref()?.files.get(path)?;
+            Node::Disk(path.into(), false)
         } else {
             Node::Archive(ROOT.get()?.get(path)?)
         };
@@ -24,13 +24,16 @@ impl Handle {
     pub fn read(&mut self, space: &crate::space::Space, addr: u64, n: usize) -> Option<u64> {
         let mut buf = [0u8; 512];
         let n = n.min(512);
-        let data = match self.node {
+        let data = match &self.node {
             Node::Archive(b) => &b[self.pos..(self.pos + n).min(b.len())],
-            Node::Disk(c, size) => {
+            Node::Disk(path, _) => {
+                let mut disk = DISK.lock();
+                let fs = disk.as_mut()?;
+                let &(c, size) = fs.files.get(path)?;
                 if self.pos >= size || n == 0 {
                     return Some(0);
                 }
-                let sector = DISK.lock().as_mut()?.sector(c, self.pos / 512)?;
+                let sector = fs.sector(c, self.pos / 512)?;
                 let off = self.pos % 512;
                 let count = n.min(512 - off).min(size - self.pos);
                 buf[..count].copy_from_slice(&sector[off..off + count]);
@@ -40,6 +43,32 @@ impl Handle {
         space.copy_out(addr, data)?;
         self.pos += data.len();
         Some(data.len() as u64)
+    }
+    pub fn create(path: &str) -> Option<Self> {
+        DISK.lock().as_mut()?.create(path)?;
+        Some(Self {
+            node: Node::Disk(path.into(), true),
+            pos: 0,
+        })
+    }
+    pub fn write(&mut self, src: &[u8]) -> Option<u64> {
+        let Node::Disk(path, true) = &self.node else {
+            return None;
+        };
+        let n = DISK.lock().as_mut()?.write(path, self.pos, src)?;
+        self.pos += n;
+        Some(n as u64)
+    }
+    pub fn seek(&mut self, pos: usize) -> Option<u64> {
+        let len = match &self.node {
+            Node::Disk(path, _) => DISK.lock().as_ref()?.files.get(path)?.1,
+            Node::Archive(bytes) => bytes.len(),
+        };
+        if pos > len {
+            return None;
+        }
+        self.pos = pos;
+        Some(pos as u64)
     }
 }
 static ROOT: Once<BTreeMap<&'static str, &'static [u8]>> = Once::new();
