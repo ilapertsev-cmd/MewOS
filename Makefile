@@ -1,0 +1,36 @@
+LIMINE := ee5d29cd0a8034612dcd1df3f00052480db785c5
+OVMF ?= $(firstword $(wildcard /usr/share/OVMF/OVMF_CODE.fd /usr/share/OVMF/OVMF_CODE_4M.fd))
+CPUS ?= 2
+.PHONY: iso run test
+PROGRAMS := mewsh probe hello fault reply
+build/root/bin/%: user/%.rs user/api.rs
+	mkdir -p build/root/bin
+	rustc --edition 2021 --target x86_64-unknown-none -C opt-level=s -C relocation-model=static -C strip=symbols -o $@ $<
+iso: $(addprefix build/root/bin/,$(PROGRAMS))
+	cargo build --release --locked
+	mkdir -p build/iso/EFI/BOOT
+	cp motd build/root/
+	tar --format=ustar -cf build/iso/init.tar -C build/root motd $(addprefix bin/,$(PROGRAMS))
+	test -d build/limine || git clone -b v9.x-binary --depth 1 https://github.com/limine-bootloader/limine.git build/limine
+	git -C build/limine cat-file -e $(LIMINE) || git -C build/limine fetch --depth 1 origin $(LIMINE)
+	git -C build/limine checkout -q $(LIMINE)
+	cp build/limine/BOOTX64.EFI build/iso/EFI/BOOT/
+	cp build/limine/limine-uefi-cd.bin build/limine/LICENSE limine.conf target/x86_64-unknown-none/release/mewkernel build/iso/
+	python3 -c 'import zlib;print("    module_cmdline: %08x"%zlib.crc32(open("build/iso/init.tar","rb").read()))' >> build/iso/limine.conf
+	xorriso -as mkisofs -quiet -e limine-uefi-cd.bin -no-emul-boot -isohybrid-gpt-basdat -o build/mew.iso build/iso
+
+build/disk.img: disk.txt Makefile
+	mkdir -p build
+	rm -f build/disk.tmp
+	truncate -s 64M build/disk.tmp
+	mkfs.fat -F 32 build/disk.tmp
+	mcopy -i build/disk.tmp disk.txt ::DISK.TXT
+	python3 -c 'print("x"*1400+"end-of-chain")' > build/chain.txt
+	mcopy -i build/disk.tmp build/chain.txt ::CHAIN.TXT
+	mv build/disk.tmp $@
+
+QEMU = qemu-system-x86_64 -machine pc -cpu max -m 256M -smp $(CPUS) -display none -serial stdio -no-reboot -drive if=pflash,format=raw,readonly=on,file=$(OVMF) -cdrom build/mew.iso -drive file=build/disk.img,format=raw,readonly=on,id=disk,if=none -device virtio-blk-pci,drive=disk,disable-modern=on
+run: iso build/disk.img
+	$(QEMU) -monitor none
+test: iso build/disk.img
+	python3 tests/boot.py $(QEMU)

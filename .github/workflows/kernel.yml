@@ -1,0 +1,54 @@
+name: MewKernel
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  boot:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    strategy:
+      fail-fast: false
+      matrix:
+        cpus: [1, 2, 4]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Install build tools and firmware
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends qemu-system-x86 ovmf xorriso dosfstools mtools
+          rustup toolchain install nightly-2026-12-15 --profile minimal --component rustfmt,clippy --target x86_64-unknown-none
+          rustup override set nightly-2026-12-15
+      - name: Check Rust
+        run: |
+          cargo fmt --check
+          rustfmt --edition 2021 --check user/*.rs
+          cargo clippy --release --locked -- -D warnings
+      - name: Boot and exercise userspace
+        run: make test CPUS=${{ matrix.cpus }}
+      - uses: actions/upload-artifact@v4
+        if: matrix.cpus == 2
+        with:
+          name: mewos-x86_64-uefi
+          path: build/mew.iso
+          if-no-files-found: error
+  release:
+    if: startsWith(github.ref, 'refs/tags/v') && !contains(github.ref_name, '-')
+    needs: boot
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: mewos-x86_64-uefi
+      - name: Attach tested ISO to release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          sha256sum mew.iso > SHA256SUMS
+          gh release create "$GITHUB_REF_NAME" mew.iso SHA256SUMS --repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes

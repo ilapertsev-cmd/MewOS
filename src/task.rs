@@ -1,0 +1,265 @@
+use crate::{arch, space::Space, vfs, Serial};
+use alloc::{collections::VecDeque, sync::Arc};
+use core::{
+    arch::{asm, global_asm},
+    fmt::Write,
+    sync::atomic::Ordering,
+};
+use spin::Mutex;
+use x86_64::instructions::port::Port;
+global_asm!(include_str!("trap.S"));
+
+#[derive(Clone, Copy, Default)]
+#[repr(C)]
+pub struct Frame {
+    high: [u64; 9],
+    di: u64,
+    si: u64,
+    dx: u64,
+    cx: u64,
+    bx: u64,
+    ax: u64,
+    vector: u64,
+    error: u64,
+    ip: u64,
+    cs: u64,
+    flags: u64,
+    sp: u64,
+    ss: u64,
+}
+struct Process {
+    pid: u64,
+    space: Space,
+    stacks: u16,
+    files: [Option<vfs::Handle>; 8],
+}
+struct Thread {
+    tid: u64,
+    p: Arc<Mutex<Process>>,
+    f: Frame,
+    inbox: VecDeque<u64>,
+    slot: u16,
+    waiting_for: Option<u64>,
+}
+struct Scheduler {
+    next: u64,
+    q: VecDeque<Thread>,
+}
+static S: Mutex<Scheduler> = Mutex::new(Scheduler {
+    next: 1,
+    q: VecDeque::new(),
+});
+impl Scheduler {
+    fn spawn(&mut self, name: &str) -> Option<u64> {
+        let (space, ip) = Space::load(&vfs::get(name)?)?;
+        self.thread(
+            Arc::new(Mutex::new(Process {
+                pid: self.next,
+                space,
+                stacks: 0,
+                files: core::array::from_fn(|_| None),
+            })),
+            ip,
+        )
+    }
+    fn thread(&mut self, p: Arc<Mutex<Process>>, ip: u64) -> Option<u64> {
+        if self.q.len() >= 32 {
+            return None;
+        }
+        let mut proc = p.lock();
+        let n = proc.stacks.trailing_ones();
+        if n >= 16 {
+            return None;
+        }
+        let sp = proc.space.stack(ip, n.into())?;
+        proc.stacks |= 1 << n;
+        drop(proc);
+        let tid = self.next;
+        self.next += 1;
+        let f = Frame {
+            ip,
+            di: self.q.front().map_or(0, |t| t.tid),
+            cs: 0x23,
+            ss: 0x1b,
+            flags: 0x202,
+            sp,
+            ..Frame::default()
+        };
+        self.q.push_back(Thread {
+            tid,
+            p,
+            f,
+            inbox: VecDeque::new(),
+            slot: 1 << n,
+            waiting_for: None,
+        });
+        Some(tid)
+    }
+    // Wait only on a live thread. Reject cycles before blocking.
+    fn wait(&mut self, tid: u64) -> bool {
+        let mut next = tid;
+        loop {
+            if next == self.q[0].tid {
+                return false;
+            }
+            let Some(t) = self.q.iter().find(|t| t.tid == next) else {
+                return false;
+            };
+            match t.waiting_for {
+                Some(id) => next = id,
+                None => break,
+            }
+        }
+        self.q[0].waiting_for = Some(tid);
+        true
+    }
+    fn syscall(&mut self, f: &Frame) -> Option<u64> {
+        let t = self.q.front()?;
+        match f.ax {
+            1 | 4 | 5 => {
+                let mut p = t.p.lock();
+                let s = core::str::from_utf8(p.space.bytes(f.di, f.si)?).ok()?;
+                match f.ax {
+                    1 => Serial.write_str(s).ok()?,
+                    4 => {
+                        let name = alloc::string::String::from(s);
+                        drop(p);
+                        return self.spawn(&name);
+                    }
+                    _ => {
+                        let handle = vfs::Handle::open(s)?;
+                        let fd = p.files.iter().position(Option::is_none)?;
+                        p.files[fd] = Some(handle);
+                        return Some(fd as u64);
+                    }
+                }
+            }
+            2 => unsafe {
+                if Port::<u8>::new(0x3fd).read() & 1 != 0 {
+                    return Some(Port::<u8>::new(0x3f8).read() as u64);
+                }
+                return Some(crate::keyboard::pop() as u64);
+            },
+            3 => return Some(arch::TICKS.load(Ordering::Relaxed)),
+            6 => vfs::list(),
+            7 => {
+                for task in &self.q {
+                    log!("pid={} tid={}", task.p.lock().pid, task.tid)
+                }
+            }
+            8 => return self.thread(t.p.clone(), f.di),
+            9 => {
+                if f.si == u64::MAX {
+                    return None;
+                }
+                let target = self.q.iter_mut().find(|t| t.tid == f.di)?;
+                if target.inbox.len() >= 16 {
+                    return None;
+                }
+                target.inbox.push_back(f.si);
+            }
+            10 => return self.q.front_mut()?.inbox.pop_front(),
+            11 => return Some(t.tid),
+            13 => {
+                let mut p = t.p.lock();
+                let Process { space, files, .. } = &mut *p;
+                return files
+                    .get_mut(f.di as usize)?
+                    .as_mut()?
+                    .read(space, f.si, f.dx as usize);
+            }
+            14 => {
+                t.p.lock().files.get_mut(f.di as usize)?.take()?;
+            }
+            _ => return None,
+        }
+        Some(0)
+    }
+    fn activate(&self) -> Frame {
+        let t = self.q.front().expect("last thread exited");
+        let root = t.p.lock().space.root;
+        unsafe { asm!("mov cr3, {}",in(reg)root,options(nostack)) }
+        t.f
+    }
+}
+#[no_mangle]
+extern "C" fn dispatch(f: &mut Frame) -> *mut Frame {
+    if f.cs & 3 == 0 {
+        if f.vector == 32 {
+            arch::timer();
+            return f;
+        }
+        panic!(
+            "kernel exception={} error={:#x} rip={:#x} cr2={:?}",
+            f.vector,
+            f.error,
+            f.ip,
+            x86_64::registers::control::Cr2::read()
+        )
+    }
+    let mut s = S.lock();
+    let fault = f.vector < 32;
+    let exit = fault || (f.vector == 128 && f.ax == 0);
+    if fault {
+        log!(
+            "fault tid={} vector={} error={:#x} rip={:#x} cr2={:?}",
+            s.q[0].tid,
+            f.vector,
+            f.error,
+            f.ip,
+            x86_64::registers::control::Cr2::read()
+        );
+    }
+    if f.vector == 32 {
+        arch::timer()
+    } else if !exit && f.ax == 15 {
+        if !s.wait(f.di) {
+            f.ax = u64::MAX;
+            return f;
+        }
+        f.ax = 0;
+    } else if !exit && f.ax != 12 {
+        f.ax = s.syscall(f).unwrap_or(u64::MAX);
+        return f;
+    } else if !exit && s.q.len() == 1 {
+        drop(s);
+        // Idle in kernel mode. A nested tick acknowledges the LAPIC only.
+        unsafe { asm!("sti", "hlt", "cli", options(nostack)) }
+        return f;
+    }
+    s.q[0].f = *f;
+    let old = if exit {
+        let old = s.q.pop_front().unwrap();
+        {
+            let mut p = old.p.lock();
+            p.stacks &= !old.slot;
+        }
+        for t in s.q.iter_mut() {
+            if t.waiting_for == Some(old.tid) {
+                t.waiting_for = None;
+            }
+        }
+        if s.q.is_empty() {
+            s.spawn("bin/mewsh").expect("restart shell");
+        }
+        Some(old)
+    } else {
+        s.q.rotate_left(1);
+        None
+    };
+    while s.q[0].waiting_for.is_some() {
+        s.q.rotate_left(1);
+    }
+    *f = s.activate();
+    drop(old);
+    f
+}
+pub fn start() -> ! {
+    let mut s = S.lock();
+    s.spawn("bin/mewsh").expect("shell ELF");
+    s.spawn("bin/probe").expect("probe ELF");
+    let f = s.activate();
+    drop(s);
+    log!("enter Ring 3");
+    unsafe { asm!("mov rsp, {}","jmp restore",in(reg)&f,options(noreturn)) }
+}
