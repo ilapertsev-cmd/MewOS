@@ -13,6 +13,12 @@ import ssl
 
 class Fixture(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
+        if self.path=="/start":
+            self.send_response(200)
+            self.send_header("Content-Type","text/html")
+            self.end_headers()
+            self.wfile.write(b"<html><head><title>Fixture</title></head><body><h1>First &amp; second</h1><a href='/check'>Follow</a></body></html>")
+            return
         if self.path != "/check":
             self.send_error(404)
             return
@@ -86,6 +92,18 @@ def check(vm, monitor, mode):
         expect(b"TLS error: invalid peer certificate", f"run bin/fetch 10.0.2.2:{tlsd.server_port}/check".encode())
         expect(b"verification or protocol failure")
         print("PASS: self-signed TLS peer rejected")
+        expect(b"Fixture",f"run bin/browser http://10.0.2.2:{httpd.server_port}/start".encode())
+        expect(b"First & second")
+        expect(b"[1] Follow")
+        expect(b"Address > ")
+        expect(b"MewNet response: "+proof,b"1")
+        expect(b"Address > ")
+        expect(b"First & second",b":back")
+        expect(b"Address > ")
+        expect(b"Tab 2/2",b":new")
+        expect(b"Address > ")
+        expect(b"mew> ",b":quit")
+        print("PASS: MewBrowser HTML, entity decoding, hyperlink, back and tabs")
         if os.getenv("MEW_INTERNET"):
             expect(b"IPv4 resolved",b"get example.org/")
             expect(b"HTTP/")
@@ -96,6 +114,10 @@ def check(vm, monitor, mode):
             expect(b"Example Domain")
             expect(b"HTTPS complete")
             print("PASS: external verified HTTPS example.org")
+            expect(b"Example Domain", b"run bin/browser https://example.org/")
+            expect(b"Address > ")
+            expect(b"mew> ",b":quit")
+            print("PASS: MewBrowser external page")
         with socket.socket(socket.AF_UNIX) as s:
             s.connect(monitor)
             for key in ["h", "e", "l", "p", "ret"]:

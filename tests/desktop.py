@@ -22,9 +22,6 @@ def verify(vm, path):
 
     expect(b"VirtIO GPU 1024x768")
     expect(b"VirtIO Input ready")
-    expect(b"Ring3 preemption + IPC OK")
-    vm.stdin.write(b"run bin/desktop\r")
-    vm.stdin.flush()
     expect(b"MewDesktop ready")
     with socket.socket(socket.AF_UNIX) as s:
         s.connect(path)
@@ -63,6 +60,22 @@ def verify(vm, path):
         def region(frame):
             return b"".join(frame[(y*1024+80)*3:(y*1024+580)*3] for y in range(210,390))
         assert region(initial)!=region(after), "terminal did not update"
+        # Move from the terminal to the Browser button at (742, 720).
+        for dx,dy in [(90,100),(100,100),(100,100),(0,101)]:
+            hmp(f"mouse_move {dx} {dy}")
+            time.sleep(0.1)
+        hmp("mouse_button 1")
+        time.sleep(0.3)
+        hmp("mouse_button 0")
+        browser=screenshot("browser")
+        assert browser[(80*1024+250)*3:][:3]==bytes.fromhex("44e5ca")
+        if os.getenv("MEW_INTERNET"):
+            for key in ["e","x","a","m","p","l","e","dot","o","r","g","ret"]:
+                hmp(f"sendkey {key} 40")
+                time.sleep(0.14)
+            time.sleep(3)
+            opened=screenshot("website")
+            assert region(browser)!=region(opened)
         hmp("sendkey esc")
         expect(b"Desktop closed")
         vm.stdin.write(b"ps\r")

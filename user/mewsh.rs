@@ -57,7 +57,11 @@ fn command(line: &[u8]) {
             return write(&b[i..]);
         }
         _ if line.starts_with(b"cat ") => cat(&line[4..]),
-        _ if line.starts_with(b"run ") => text(4, &line[4..]),
+        _ if line.starts_with(b"run ") => {
+            let id=text(4,&line[4..]);
+            if line.starts_with(b"run bin/browser") && id!=u64::MAX{call(15,id,0);}
+            id
+        },
         _ if line.starts_with(b"echo ") => {
             write(&line[5..]);
             return write(b"\n");

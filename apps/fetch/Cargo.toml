@@ -5,6 +5,7 @@ edition = "2021"
 license = "MIT"
 
 [dependencies]
+html5gum = { path = "../../build/html5gum" }
 getrandom = "0.4"
 rustls = { version = "0.23.49", default-features = false, features = ["custom-provider"] }
 rustls-rustcrypto = { version = "=0.1.0-pre.0", default-features = false, features = ["alloc","zeroize"] }

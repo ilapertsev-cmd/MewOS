@@ -1,17 +1,20 @@
 LIMINE := ee5d29cd0a8034612dcd1df3f00052480db785c5
+.DEFAULT_GOAL := iso
 OVMF ?= $(firstword $(wildcard /usr/share/OVMF/OVMF_CODE.fd /usr/share/OVMF/OVMF_CODE_4M.fd))
 CPUS ?= 2
 .PHONY: iso run test
-PROGRAMS := mewsh probe hello fault reply stress crash iotest count fetch monitor edit files desktop
+PROGRAMS := mewsh probe hello fault reply stress crash iotest count fetch monitor edit files desktop browser
 build/root/bin/desktop: apps/desktop/Cargo.toml apps/desktop/Cargo.lock apps/desktop/src/main.rs $(wildcard libmew/*.rs)
 	mkdir -p build/root/bin
 	RUSTFLAGS='-C relocation-model=static' cargo build --locked --release --manifest-path apps/desktop/Cargo.toml --target-dir target/desktop
 	cp target/desktop/x86_64-unknown-none/release/desktop $@
 FETCH_FLAGS := -C relocation-model=static --cfg getrandom_backend="custom" --cfg curve25519_dalek_backend="serial" $(foreach lib,aes sha2 chacha20 poly1305 polyval,--cfg $(lib)_backend="soft")
-build/root/bin/fetch: apps/fetch/Cargo.toml apps/fetch/Cargo.lock apps/fetch/src/main.rs $(wildcard libmew/*.rs)
+build/html5gum/Cargo.toml: tools/html5gum.py
+	python3 $<
+build/root/bin/fetch build/root/bin/browser &: apps/fetch/Cargo.toml apps/fetch/Cargo.lock $(wildcard apps/fetch/src/*.rs apps/fetch/src/bin/*.rs libmew/*.rs) build/html5gum/Cargo.toml
 	mkdir -p build/root/bin
 	RUSTFLAGS='$(FETCH_FLAGS)' cargo build --locked --release --manifest-path apps/fetch/Cargo.toml --target-dir target/https
-	cp target/https/x86_64-unknown-none/release/fetch $@
+	cp target/https/x86_64-unknown-none/release/fetch target/https/x86_64-unknown-none/release/browser build/root/bin/
 RUST = rustc --edition 2021 --target x86_64-unknown-none -C opt-level=s -C relocation-model=static
 build/libmew.rlib build/libmew.a &: $(wildcard libmew/*.rs)
 	mkdir -p build
@@ -32,6 +35,7 @@ iso: $(addprefix build/root/bin/,$(PROGRAMS))
 	git -C build/limine cat-file -e $(LIMINE) || git -C build/limine fetch --depth 1 origin $(LIMINE)
 	git -C build/limine checkout -q $(LIMINE)
 	cp build/limine/BOOTX64.EFI build/iso/EFI/BOOT/
+	cp build/html5gum/LICENSE build/iso/LICENSE-html5gum
 	cp build/limine/limine-uefi-cd.bin build/limine/LICENSE limine.conf target/x86_64-unknown-none/release/mewkernel build/iso/
 	python3 -c 'import zlib;print("    module_cmdline: %08x"%zlib.crc32(open("build/iso/init.tar","rb").read()))' >> build/iso/limine.conf
 	xorriso -as mkisofs -quiet -e limine-uefi-cd.bin -no-emul-boot -isohybrid-gpt-basdat -o build/mew.new.iso build/iso

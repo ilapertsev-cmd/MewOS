@@ -93,6 +93,12 @@ struct Display {
     pressed: bool,
 }
 static SCREEN: Mutex<Option<Display>> = Mutex::new(None);
+pub fn auto_start() -> bool {
+    SCREEN
+        .lock()
+        .as_ref()
+        .is_some_and(|d| d.gpu.is_some() && !d.inputs.is_empty())
+}
 pub fn init() {
     let Some(fb) = crate::FB
         .response()

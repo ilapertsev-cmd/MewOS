@@ -444,6 +444,9 @@ pub fn start() -> ! {
     let mut s = S.lock();
     s.spawn("bin/mewsh").expect("shell ELF");
     s.spawn("bin/probe").expect("probe ELF");
+    if crate::display::auto_start() {
+        s.spawn("bin/desktop").expect("desktop ELF");
+    }
     BOOT_ROOT.store(
         x86_64::registers::control::Cr3::read()
             .0

@@ -6,8 +6,14 @@ use noto_sans_mono_bitmap::{get_raster, FontWeight, RasterHeight};
 const W: usize = 1024;
 const H: usize = 768;
 const TEAL: u32 = 0x44e5ca;
-const NAMES: [&[u8]; 4] = [b"Terminal", b"Files", b"Monitor", b"Edit"];
-const BINS: [&[u8]; 4] = [b"bin/mewsh", b"bin/files", b"bin/monitor", b"bin/edit"];
+const NAMES: [&[u8]; 5] = [b"Terminal", b"Files", b"Monitor", b"Edit", b"Browser"];
+const BINS: [&[u8]; 5] = [
+    b"bin/mewsh",
+    b"bin/files",
+    b"bin/monitor",
+    b"bin/edit",
+    b"bin/browser",
+];
 struct Canvas([u32; W * H]);
 static mut SURFACE: Canvas = Canvas([0; W * H]);
 fn mix(a: u32, b: u32, t: u32) -> u32 {
@@ -188,6 +194,7 @@ impl Desktop {
         let (x, y, w, h) = match app {
             0 => (78, 112, 550, 340),
             2 => (635, 218, 338, 365),
+            4 => (157, 80, 710, 550),
             _ => (150 + self.n * 32, 85 + self.n * 25, 430, 440),
         };
         self.windows[self.n] = Window {
@@ -215,8 +222,8 @@ impl Desktop {
             }
             return;
         }
-        if (700..750).contains(&y) && (282..742).contains(&x) {
-            self.open((x - 282) / 115);
+        if (700..750).contains(&y) && (225..800).contains(&x) {
+            self.open((x - 225) / 115);
             return;
         }
         let Some(i) = self.windows[..self.n].iter().rposition(|w| {
@@ -269,9 +276,9 @@ impl Desktop {
                 w.draw(c, self.active() == Some(i), self.light)
             }
         }
-        c.panel(274, 691, 476, 62, 0x0d1828);
+        c.panel(217, 691, 591, 62, 0x0d1828);
         for (i, name) in NAMES.iter().enumerate() {
-            let left = 282 + 115 * i;
+            let left = 225 + 115 * i;
             c.panel(left, 700, 110, 44, 0x1d3046);
             c.label(left + 55 - name.len() * 9 / 2, 714, name, 0xeaf5ff, true);
             if self.windows[..self.n]
