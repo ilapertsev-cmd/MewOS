@@ -61,6 +61,7 @@ def check(vm, monitor, mode):
         expect(b"vector=6 ", b"run bin/stress")
         expect(b"128 cycles: frames + heap balanced")
         expect(b"Hello from a MewOS process!", b"run bin/hello")
+        expect(b"1413 bytes in CHAIN.TXT", b"run bin/count")
         expect(b"pid=1 tid=1", b"ps")
         with socket.socket(socket.AF_UNIX) as s:
             s.connect(monitor)

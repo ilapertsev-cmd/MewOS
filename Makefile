@@ -2,10 +2,18 @@ LIMINE := ee5d29cd0a8034612dcd1df3f00052480db785c5
 OVMF ?= $(firstword $(wildcard /usr/share/OVMF/OVMF_CODE.fd /usr/share/OVMF/OVMF_CODE_4M.fd))
 CPUS ?= 2
 .PHONY: iso run test
-PROGRAMS := mewsh probe hello fault reply stress crash iotest
-build/root/bin/%: user/%.rs user/api.rs
+PROGRAMS := mewsh probe hello fault reply stress crash iotest count
+RUST = rustc --edition 2021 --target x86_64-unknown-none -C opt-level=s -C relocation-model=static
+build/libmew.rlib build/libmew.a &: libmew/lib.rs libmew/posix.rs
+	mkdir -p build
+	$(RUST) --crate-name mew --crate-type rlib,staticlib --out-dir build libmew/lib.rs
+build/root/bin/count: user/count.c libmew/mew.h build/libmew.a
 	mkdir -p build/root/bin
-	rustc --edition 2021 --target x86_64-unknown-none -C opt-level=s -C relocation-model=static -C strip=symbols -o $@ $<
+	clang --target=x86_64-none-elf -ffreestanding -fno-stack-protector -mno-red-zone -mgeneral-regs-only -Os -Ilibmew -c $< -o build/count.o
+	ld.lld -static --gc-sections -s -o $@ build/count.o build/libmew.a
+build/root/bin/%: user/%.rs build/libmew.rlib
+	mkdir -p build/root/bin
+	$(RUST) -C strip=symbols --extern api=build/libmew.rlib -o $@ $<
 iso: $(addprefix build/root/bin/,$(PROGRAMS))
 	cargo build --release --locked
 	mkdir -p build/iso/EFI/BOOT

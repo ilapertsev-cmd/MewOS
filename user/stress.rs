@@ -1,6 +1,6 @@
 #![no_std]
 #![no_main]
-mod api;
+extern crate api;
 use api::*;
 fn spawn_wait(name: &[u8]) {
     let id = text(4, name);

@@ -1,6 +1,6 @@
 #![no_std]
 #![no_main]
-mod api;
+extern crate api;
 use api::*;
 extern "C" fn fail() -> ! {
     unsafe { core::arch::asm!("ud2", options(noreturn)) }

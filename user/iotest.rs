@@ -1,6 +1,6 @@
 #![no_std]
 #![no_main]
-mod api;
+extern crate api;
 use api::*;
 #[no_mangle]
 pub extern "C" fn _start() -> ! {

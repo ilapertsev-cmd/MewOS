@@ -1,6 +1,6 @@
 #![no_std]
 #![no_main]
-mod api;
+extern crate api;
 #[no_mangle]
 pub extern "C" fn _start(parent: u64) -> ! {
     api::call(9, parent, 1234);

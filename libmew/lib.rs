@@ -1,4 +1,5 @@
-#![allow(dead_code)]
+#![no_std]
+mod posix;
 pub fn call(mut n: u64, a: u64, b: u64) -> u64 {
     unsafe { core::arch::asm!("int 0x80",inout("rax")n,in("rdi")a,in("rsi")b) }
     n

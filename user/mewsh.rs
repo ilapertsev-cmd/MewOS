@@ -1,6 +1,6 @@
 #![no_std]
 #![no_main]
-mod api;
+extern crate api;
 use api::*;
 fn cat(name: &[u8]) -> u64 {
     let fd = text(5, name);

@@ -1,6 +1,6 @@
 #![no_std]
 #![no_main]
-mod api;
+extern crate api;
 use api::*;
 use core::sync::atomic::{AtomicU64, Ordering::*};
 static PARENT: AtomicU64 = AtomicU64::new(0);

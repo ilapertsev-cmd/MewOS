@@ -1,6 +1,6 @@
 #![no_std]
 #![no_main]
-mod api;
+extern crate api;
 #[no_mangle]
 pub extern "C" fn _start() -> ! {
     // A present supervisor page must still be inaccessible to CPL 3.
