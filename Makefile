@@ -37,6 +37,7 @@ iso: $(addprefix build/root/bin/,$(PROGRAMS))
 	cp build/limine/BOOTX64.EFI build/iso/EFI/BOOT/
 	cp build/html5gum/LICENSE build/iso/LICENSE-html5gum
 	cp build/limine/limine-uefi-cd.bin build/limine/LICENSE limine.conf target/x86_64-unknown-none/release/mewkernel build/iso/
+	python3 tools/notices.py
 	python3 -c 'import zlib;print("    module_cmdline: %08x"%zlib.crc32(open("build/iso/init.tar","rb").read()))' >> build/iso/limine.conf
 	xorriso -as mkisofs -quiet -e limine-uefi-cd.bin -no-emul-boot -isohybrid-gpt-basdat -o build/mew.new.iso build/iso
 	mv build/mew.new.iso build/mew.iso
