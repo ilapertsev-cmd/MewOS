@@ -8,6 +8,7 @@ import tempfile
 import time
 import http.server
 import threading
+import ssl
 
 
 class Fixture(http.server.BaseHTTPRequestHandler):
@@ -22,7 +23,7 @@ class Fixture(http.server.BaseHTTPRequestHandler):
 
 def check(vm, monitor, mode):
     log = bytearray()
-    deadline = time.monotonic() + 45
+    deadline = time.monotonic() + 75
 
     def expect(pattern, command=None):
         if command:
@@ -30,13 +31,15 @@ def check(vm, monitor, mode):
             vm.stdin.flush()
         while pattern not in log:
             if not select.select([vm.stdout], [], [], max(0, deadline - time.monotonic()))[0]:
-                raise TimeoutError(pattern)
+                raise TimeoutError(pattern[:80])
             data = os.read(vm.stdout.fileno(), 8192)
             if not data:
                 raise RuntimeError("VM stopped")
             log.extend(data)
             if b"PANIC" in log or b"user panic" in log:
                 raise RuntimeError("panic")
+            if b"fetch: " in log and b"TLS error:" not in log and pattern!=b"verification or protocol failure":
+                raise RuntimeError("fetch failed")
         del log[:log.index(pattern) + len(pattern)]
 
     try:
@@ -79,12 +82,20 @@ def check(vm, monitor, mode):
         expect(b"HTTP/1.0 200", f"get 10.0.2.2:{httpd.server_port}/check".encode())
         expect(b"MewNet response: " + proof)
         expect(b"HTTP stream ended")
+        expect(b"MewNet DHCP 10.0.2.15/24",b"net")
+        expect(b"TLS error: invalid peer certificate", f"run bin/fetch 10.0.2.2:{tlsd.server_port}/check".encode())
+        expect(b"verification or protocol failure")
+        print("PASS: self-signed TLS peer rejected")
         if os.getenv("MEW_INTERNET"):
             expect(b"IPv4 resolved",b"get example.org/")
             expect(b"HTTP/")
             expect(b"Example Domain")
             expect(b"HTTP stream ended")
             print("PASS: external DNS + HTTP example.org")
+            expect(b"TLS 1.3 certificate verified",b"run bin/fetch example.org/")
+            expect(b"Example Domain")
+            expect(b"HTTPS complete")
+            print("PASS: external verified HTTPS example.org")
         with socket.socket(socket.AF_UNIX) as s:
             s.connect(monitor)
             for key in ["h", "e", "l", "p", "ret"]:
@@ -110,12 +121,22 @@ def boot(args, tmp, mode):
 with tempfile.TemporaryDirectory() as tmp:
     args = sys.argv[1:]
     proof = os.urandom(16).hex().encode()
-    with http.server.HTTPServer(("127.0.0.1",0), Fixture) as httpd:
+    key,cert=tmp+"/key.pem",tmp+"/cert.pem"
+    subprocess.run(["openssl","req","-x509","-newkey","ec","-pkeyopt","ec_paramgen_curve:prime256v1",
+                    "-nodes","-keyout",key,"-out",cert,"-days","1","-subj","/CN=test",
+                    "-addext","subjectAltName=IP:10.0.2.2","-addext","basicConstraints=CA:FALSE"],
+                    check=True,stderr=subprocess.DEVNULL)
+    ctx=ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    ctx.load_cert_chain(cert,key)
+    with http.server.HTTPServer(("127.0.0.1",0), Fixture) as httpd, http.server.HTTPServer(("127.0.0.1",0), Fixture) as tlsd:
+        tlsd.socket=ctx.wrap_socket(tlsd.socket,server_side=True)
+        threading.Thread(target=tlsd.serve_forever,daemon=True).start()
         threading.Thread(target=httpd.serve_forever,daemon=True).start()
         try:
             boot(args,tmp,"ro")
         finally:
             httpd.shutdown()
+            tlsd.shutdown()
     image = tmp + "/fat.img"
     shutil.copyfile("build/disk.img",image)
     index = args.index("file=build/disk.img,format=raw,readonly=on,id=disk,if=none")

@@ -29,6 +29,7 @@ pub struct Frame {
 }
 struct Process {
     pid: u64,
+    argument: alloc::string::String,
     cpu: usize,
     space: Space,
     stacks: u16,
@@ -57,12 +58,17 @@ static S: Mutex<Scheduler> = Mutex::new(Scheduler {
 });
 impl Scheduler {
     fn spawn(&mut self, name: &str) -> Option<u64> {
+        let (name, arg) = name.split_once(' ').unwrap_or((name, ""));
+        if arg.len() > 255 {
+            return None;
+        }
         let (space, ip) = Space::load(&vfs::get(name)?)?;
         let cpu = self.next_cpu;
         self.next_cpu = (cpu + 1) % arch::count();
         self.thread(
             Arc::new(Mutex::new(Process {
                 pid: self.next,
+                argument: arg.into(),
                 cpu,
                 space,
                 stacks: 0,
@@ -190,6 +196,26 @@ impl Scheduler {
             17 => return t.p.lock().space.allocate(f.di),
             18 => t.p.lock().space.free(f.di)?,
             23 => return Some(arch::cpu() as u64),
+            32 => crate::net::status(),
+            31 => {
+                let mut buf = [0u8; 512];
+                let bytes = buf.get_mut(..f.si as usize)?;
+                crate::virtio::random(bytes)?;
+                t.p.lock().space.copy_out(f.di, bytes)?;
+            }
+            25 => {
+                let start = u64::try_from(crate::DATE.response()?.timestamp).ok()?;
+                return start.checked_add(arch::TICKS.load(Ordering::Relaxed) / 100);
+            }
+            30 => {
+                let p = t.p.lock();
+                let arg = p.argument.as_bytes();
+                if arg.len() as u64 > f.si {
+                    return None;
+                }
+                p.space.copy_out(f.di, arg)?;
+                return Some(arg.len() as u64);
+            }
             24 => {
                 let mut p = t.p.lock();
                 let Process { space, client, .. } = &mut *p;

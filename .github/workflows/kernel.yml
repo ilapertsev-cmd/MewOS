@@ -26,7 +26,7 @@ jobs:
       - name: Check Rust
         run: |
           cargo fmt --check
-          rustfmt --edition 2021 --check user/*.rs libmew/lib.rs
+          rustfmt --edition 2021 --check user/*.rs libmew/lib.rs apps/fetch/src/main.rs
           cargo clippy --release --locked -- -D warnings
       - name: Boot and exercise userspace
         run: make test CPUS=${{ matrix.cpus }} MACHINE=${{ matrix.cpus == 4 && 'q35' || 'pc' }}

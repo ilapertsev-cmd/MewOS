@@ -26,6 +26,7 @@ request!(DIRECT, HhdmRequest, HhdmRequest::new());
 request!(MP, MpRequest, MpRequest::new(0));
 request!(RSDP, RsdpRequest, RsdpRequest::new());
 request!(MODULES, ModulesRequest, ModulesRequest::new());
+request!(DATE, DateAtBootRequest, DateAtBootRequest::new());
 
 struct Serial;
 impl Write for Serial {
@@ -64,11 +65,11 @@ mod fat;
 mod keyboard;
 mod mem;
 mod net;
-mod nic;
 mod pci;
 mod space;
 mod task;
 mod vfs;
+mod virtio;
 #[no_mangle]
 pub extern "C" fn _start() -> ! {
     unsafe {
@@ -94,6 +95,7 @@ pub extern "C" fn _start() -> ! {
     mem::init();
     arch::init();
     vfs::init();
+    virtio::init_rng();
     net::init();
     task::start()
 }

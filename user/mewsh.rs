@@ -40,6 +40,7 @@ fn command(line: &[u8]) {
             return write(if ok { b"saved\n" } else { b"write failed\n" });
         }
         b"ls" => call(6, 0, 0),
+        b"net" => call(32, 0, 0),
         b"ps" => call(7, 0, 0),
         b"ticks" => {
             let mut n = call(3, 0, 0);

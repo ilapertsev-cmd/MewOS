@@ -147,8 +147,8 @@ impl Space {
     }
     pub fn stack(&mut self, entry: u64, number: u64) -> Option<u64> {
         self.translate(entry, true)?;
-        let top = STACK - number * 0x20000;
-        for i in 1..=16 {
+        let top = STACK - number * 0x80000;
+        for i in 1..=64 {
             let v = top - 4096 * i;
             if let Some(addr) = self.translate(v, false) {
                 // Stack slots are private to the process and zeroed on reuse.

@@ -1,0 +1,19 @@
+[package]
+name = "fetch"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+
+[dependencies]
+getrandom = "0.4"
+rustls = { version = "0.23.49", default-features = false, features = ["custom-provider"] }
+rustls-rustcrypto = { version = "=0.1.0-pre.0", default-features = false, features = ["alloc","zeroize"] }
+webpki-roots = "1"
+linked_list_allocator = { version = "0.10.6", default-features = false }
+spin = "0.9.9"
+api = { path = "../../libmew", package = "libmew" }
+
+[profile.release]
+opt-level = "s"
+strip = true
+panic = "abort"

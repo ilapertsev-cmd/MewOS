@@ -1,4 +1,4 @@
-use crate::nic::Nic;
+use crate::virtio::Nic;
 use alloc::vec;
 use smoltcp::{
     iface::{Config, Interface, SocketHandle, SocketSet},
@@ -17,12 +17,18 @@ struct Network {
     port: u16,
     active: usize,
     up: bool,
+    dns_server: Option<Ipv4Address>,
 }
 static NET: Mutex<Option<Network>> = Mutex::new(None);
 pub fn init() {
     let Some(mut dev) = Nic::probe() else { return };
     let mut config = Config::new(EthernetAddress(dev.mac).into());
-    config.random_seed = unsafe { core::arch::x86_64::_rdtsc() };
+    let mut entropy = [0u8; 8];
+    if crate::virtio::random(&mut entropy).is_none() {
+        log!("MewNet: RNG unavailable");
+        return;
+    }
+    config.random_seed = u64::from_ne_bytes(entropy);
     let iface = Interface::new(config, &mut dev, Instant::ZERO);
     let mut sockets = SocketSet::new(vec![]);
     let dhcp = sockets.add(dhcpv4::Socket::new());
@@ -36,6 +42,7 @@ pub fn init() {
         port: 49152,
         active: 0,
         up: false,
+        dns_server: None,
     });
 }
 pub fn poll(ticks: u64) {
@@ -58,9 +65,7 @@ pub fn poll(ticks: u64) {
             if let Some(ip) = c.router {
                 let _ = n.iface.routes_mut().add_default_ipv4_route(ip);
             }
-            if !n.up {
-                log!("MewNet DHCP {} DNS {:?}", c.address, dns)
-            }
+            n.dns_server = dns;
             n.up = true;
             if let Some(ip) = dns {
                 n.sockets
@@ -72,8 +77,25 @@ pub fn poll(ticks: u64) {
             n.iface.update_ip_addrs(|a| a.clear());
             n.iface.routes_mut().remove_default_ipv4_route();
             n.up = false;
+            n.dns_server = None;
+            n.sockets
+                .get_mut::<dns::Socket>(n.resolver)
+                .update_servers(&[]);
         }
         None => (),
+    }
+}
+pub fn status() {
+    let guard = NET.lock();
+    match guard.as_ref() {
+        Some(n) if n.up => log!(
+            "MewNet DHCP {} DNS {:?} TCP streams={}",
+            n.iface.ip_addrs()[0],
+            n.dns_server,
+            n.active
+        ),
+        Some(_) => log!("MewNet waiting for DHCP"),
+        None => log!("MewNet offline"),
     }
 }
 

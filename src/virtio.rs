@@ -1,4 +1,4 @@
-//! Transitional VirtIO Net. Split queues, no offloads, 10-byte legacy header.
+//! Transitional VirtIO Net and RNG. Split queues, no offloads.
 use crate::mem::{contiguous, direct};
 use core::sync::atomic::{fence, Ordering::*};
 use smoltcp::{phy, time::Instant};
@@ -97,6 +97,56 @@ impl Queue {
     fn ready(&mut self) -> bool {
         self.completed == self.submitted || self.complete().is_some()
     }
+}
+static RNG: spin::Mutex<Option<Queue>> = spin::Mutex::new(None);
+pub fn init_rng() -> Option<()> {
+    let base = crate::pci::devices()
+        .find(|d| d.id == 0x1005_1af4)?
+        .enable_io()?;
+    unsafe {
+        let mut status = Port::<u8>::new(base + 18);
+        status.write(0);
+        if status.read() != 0 {
+            return None;
+        }
+        status.write(1);
+        status.write(3);
+        Port::new(base + 4).write(0u32);
+        *RNG.lock() = Some(Queue::new(base, 0, 1)?);
+        status.write(7);
+    }
+    log!("VirtIO RNG online");
+    Some(())
+}
+pub fn random(out: &mut [u8]) -> Option<()> {
+    if out.len() > 4096 {
+        return None;
+    }
+    let mut guard = RNG.lock();
+    let q = guard.as_mut()?;
+    let mut pos = 0;
+    while pos < out.len() {
+        if q.submitted != q.completed {
+            return None;
+        }
+        q.submit(0, (out.len() - pos) as u32);
+        let (_, n) = (0..2_000_000).find_map(|_| {
+            core::hint::spin_loop();
+            q.complete()
+        })?;
+        if n == 0 || n > out.len() - pos {
+            return None;
+        }
+        unsafe {
+            core::ptr::copy_nonoverlapping(
+                direct(q.buffers) as *const u8,
+                out[pos..].as_mut_ptr(),
+                n,
+            )
+        }
+        pos += n;
+    }
+    Some(())
 }
 pub struct Nic {
     rx: Queue,
