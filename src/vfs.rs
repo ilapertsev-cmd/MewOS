@@ -120,13 +120,13 @@ pub fn get(name: &str) -> Option<Cow<'static, [u8]>> {
     }
     Some(Cow::Borrowed(ROOT.get()?.get(name)?))
 }
-pub fn list() {
+pub fn list(out: &mut impl core::fmt::Write) {
     for name in ROOT.get().unwrap().keys() {
-        log!("{}", name)
+        let _ = writeln!(out, "{}", name);
     }
     if let Some(fs) = DISK.lock().as_ref() {
         for name in fs.files.keys() {
-            log!("{}", name)
+            let _ = writeln!(out, "{}", name);
         }
     }
 }

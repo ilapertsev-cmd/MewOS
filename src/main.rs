@@ -27,6 +27,7 @@ request!(MP, MpRequest, MpRequest::new(0));
 request!(RSDP, RsdpRequest, RsdpRequest::new());
 request!(MODULES, ModulesRequest, ModulesRequest::new());
 request!(DATE, DateAtBootRequest, DateAtBootRequest::new());
+request!(FB, FramebufferRequest, FramebufferRequest::new());
 
 struct Serial;
 impl Write for Serial {
@@ -61,6 +62,8 @@ fn panic(info: &core::panic::PanicInfo) -> ! {
 mod acpi;
 mod arch;
 mod block;
+mod console;
+mod display;
 mod fat;
 mod keyboard;
 mod mem;
@@ -97,5 +100,6 @@ pub extern "C" fn _start() -> ! {
     vfs::init();
     virtio::init_rng();
     net::init();
+    display::init();
     task::start()
 }

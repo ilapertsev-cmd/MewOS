@@ -2,7 +2,11 @@ LIMINE := ee5d29cd0a8034612dcd1df3f00052480db785c5
 OVMF ?= $(firstword $(wildcard /usr/share/OVMF/OVMF_CODE.fd /usr/share/OVMF/OVMF_CODE_4M.fd))
 CPUS ?= 2
 .PHONY: iso run test
-PROGRAMS := mewsh probe hello fault reply stress crash iotest count fetch
+PROGRAMS := mewsh probe hello fault reply stress crash iotest count fetch monitor edit files desktop
+build/root/bin/desktop: apps/desktop/Cargo.toml apps/desktop/Cargo.lock apps/desktop/src/main.rs $(wildcard libmew/*.rs)
+	mkdir -p build/root/bin
+	RUSTFLAGS='-C relocation-model=static' cargo build --locked --release --manifest-path apps/desktop/Cargo.toml --target-dir target/desktop
+	cp target/desktop/x86_64-unknown-none/release/desktop $@
 FETCH_FLAGS := -C relocation-model=static --cfg getrandom_backend="custom" --cfg curve25519_dalek_backend="serial" $(foreach lib,aes sha2 chacha20 poly1305 polyval,--cfg $(lib)_backend="soft")
 build/root/bin/fetch: apps/fetch/Cargo.toml apps/fetch/Cargo.lock apps/fetch/src/main.rs $(wildcard libmew/*.rs)
 	mkdir -p build/root/bin
@@ -47,6 +51,16 @@ MACHINE ?= pc
 DISK_MODE = readonly=on
 QEMU = qemu-system-x86_64 -machine $(MACHINE) -cpu max -m 256M -smp $(CPUS) -display none -serial stdio -no-reboot -drive if=pflash,format=raw,readonly=on,file=$(OVMF) -cdrom build/mew.iso -drive file=build/disk.img,format=raw,$(DISK_MODE),id=disk,if=none -device virtio-blk-pci,drive=disk,disable-modern=on -netdev user,id=lan -device virtio-net-pci,netdev=lan,disable-modern=on
 QEMU += -object rng-random,id=entropy,filename=/dev/urandom -device virtio-rng-pci,rng=entropy,disable-modern=on
+QEMU += $(VIDEO)
+GPU = -vga none -device virtio-vga -device virtio-mouse-pci
+.PHONY: desktop test-gui
+desktop: DISK_MODE=snapshot=on
+desktop: VIDEO=$(GPU)
+desktop: iso build/disk.img
+	$(subst -display none,-display gtk,$(QEMU)) -monitor none
+test-gui: VIDEO=$(GPU)
+test-gui: iso build/disk.img
+	python3 tests/desktop.py $(QEMU)
 run: DISK_MODE = snapshot=on
 run: iso build/disk.img
 	$(QEMU) -monitor none

@@ -81,3 +81,32 @@ pub fn scan(ecam: Option<(u64, u8)>) {
 pub fn devices() -> impl Iterator<Item = Device> {
     DEVICES.get().unwrap().iter().copied()
 }
+use virtio_drivers::transport::pci::bus::{ConfigurationAccess, DeviceFunction};
+impl ConfigurationAccess for Device {
+    fn read_word(&self, dev: DeviceFunction, offset: u8) -> u32 {
+        assert_eq!(
+            (dev.bus, dev.device * 8 + dev.function),
+            (self.bus, self.devfn)
+        );
+        self.read(offset.into())
+    }
+    fn write_word(&mut self, dev: DeviceFunction, offset: u8, value: u32) {
+        assert_eq!(
+            (dev.bus, dev.device * 8 + dev.function),
+            (self.bus, self.devfn)
+        );
+        unsafe {
+            if let Some(base) = self.ecam {
+                ((base + offset as u64) as *mut u32).write_volatile(value)
+            } else {
+                Port::new(0xcf8).write(self.address(offset.into()));
+                Port::new(0xcfc).write(value);
+            }
+        }
+    }
+    /// # Safety
+    /// Only read-only PCI fields may be accessed through the clone.
+    unsafe fn unsafe_clone(&self) -> Self {
+        *self
+    }
+}

@@ -1,4 +1,4 @@
-use crate::{arch, space::Space, vfs, Serial};
+use crate::{arch, console::Console, space::Space, vfs};
 use alloc::{collections::VecDeque, sync::Arc};
 use core::{
     arch::{asm, global_asm},
@@ -30,6 +30,9 @@ pub struct Frame {
 struct Process {
     pid: u64,
     argument: alloc::string::String,
+    desktop: bool,
+    console: Console,
+    windows: alloc::collections::BTreeMap<u64, Console>,
     cpu: usize,
     space: Space,
     stacks: u16,
@@ -58,7 +61,15 @@ static S: Mutex<Scheduler> = Mutex::new(Scheduler {
 });
 impl Scheduler {
     fn spawn(&mut self, name: &str) -> Option<u64> {
+        self.launch(name, Console::default())
+    }
+    fn launch(&mut self, name: &str, console: Console) -> Option<u64> {
         let (name, arg) = name.split_once(' ').unwrap_or((name, ""));
+        if name == "bin/desktop"
+            && (console.0.is_some() || self.q.iter().any(|t| t.p.lock().desktop))
+        {
+            return None;
+        }
         if arg.len() > 255 {
             return None;
         }
@@ -69,6 +80,9 @@ impl Scheduler {
             Arc::new(Mutex::new(Process {
                 pid: self.next,
                 argument: arg.into(),
+                desktop: name == "bin/desktop",
+                console,
+                windows: Default::default(),
                 cpu,
                 space,
                 stacks: 0,
@@ -132,15 +146,27 @@ impl Scheduler {
     fn syscall(&mut self, f: &Frame) -> Option<u64> {
         let t = self.q.front()?;
         match f.ax {
-            1 | 4 | 5 | 20 => {
+            1 | 4 | 5 | 20 | 36 => {
                 let mut p = t.p.lock();
                 let s = core::str::from_utf8(p.space.bytes(f.di, f.si)?).ok()?;
                 match f.ax {
-                    1 => Serial.write_str(s).ok()?,
+                    1 => p.console.clone().write_str(s).ok()?,
                     4 => {
                         let name = alloc::string::String::from(s);
+                        let console = p.console.clone();
                         drop(p);
-                        return self.spawn(&name);
+                        return self.launch(&name, console);
+                    }
+                    36 => {
+                        if !p.desktop || p.windows.len() >= 8 {
+                            return None;
+                        }
+                        let name = alloc::string::String::from(s);
+                        drop(p);
+                        let tty = Console::private();
+                        let id = self.launch(&name, tty.clone())?;
+                        self.q[0].p.lock().windows.insert(id, tty);
+                        return Some(id);
                     }
                     _ => {
                         let fd = p.files.iter().position(Option::is_none)?;
@@ -155,17 +181,24 @@ impl Scheduler {
                 }
             }
             2 => unsafe {
+                if let Some(tty) = &t.p.lock().console.0 {
+                    return Some(tty.lock().input.pop_front().unwrap_or(0) as u64);
+                }
                 if Port::<u8>::new(0x3fd).read() & 1 != 0 {
                     return Some(Port::<u8>::new(0x3f8).read() as u64);
+                }
+                if self.q.iter().any(|t| t.p.lock().desktop) {
+                    return Some(0);
                 }
                 return Some(crate::keyboard::pop() as u64);
             },
             3 => return Some(arch::TICKS.load(Ordering::Relaxed)),
-            6 => vfs::list(),
+            6 => vfs::list(&mut t.p.lock().console),
             7 => {
+                let mut out = t.p.lock().console.clone();
                 for task in &self.q {
                     let p = task.p.lock();
-                    log!("pid={} tid={} cpu={}", p.pid, task.tid, p.cpu)
+                    writeln!(out, "pid={} tid={} cpu={}", p.pid, task.tid, p.cpu).ok()?;
                 }
             }
             8 => return self.thread(t.p.clone(), f.di),
@@ -196,7 +229,33 @@ impl Scheduler {
             17 => return t.p.lock().space.allocate(f.di),
             18 => t.p.lock().space.free(f.di)?,
             23 => return Some(arch::cpu() as u64),
-            32 => crate::net::status(),
+            32 => crate::net::status(&mut t.p.lock().console),
+            37..=39 => {
+                let mut p = t.p.lock();
+                if f.ax == 39 {
+                    p.windows.remove(&f.di)?.0?.lock().closed = true;
+                } else {
+                    let tty = p.windows.get(&f.di)?;
+                    if f.ax == 37 {
+                        return tty.snapshot(&p.space, f.si);
+                    }
+                    let mut keys = tty.0.as_ref()?.lock();
+                    if keys.input.len() >= 128 {
+                        return None;
+                    }
+                    keys.input.push_back(f.si as u8);
+                }
+            }
+            33 | 34 => {
+                let p = t.p.lock();
+                if !p.desktop {
+                    return None;
+                }
+                if f.ax == 34 {
+                    return crate::display::input();
+                }
+                crate::display::present(&p.space, f.di, f.si as usize, f.dx as usize)?;
+            }
             31 => {
                 let mut buf = [0u8; 512];
                 let bytes = buf.get_mut(..f.si as usize)?;
@@ -298,7 +357,7 @@ extern "C" fn dispatch(f: &mut Frame) -> *mut Frame {
     let index = s.q.iter().position(|t| t.tid == current).unwrap();
     s.q.rotate_left(index);
     let fault = f.vector < 32;
-    let group = fault || (f.vector == 128 && f.ax == 19);
+    let group = fault || (f.vector == 128 && f.ax == 19) || s.q[0].p.lock().console.shutdown();
     let exit = group || (f.vector == 128 && f.ax == 0);
     if fault {
         log!(
@@ -339,6 +398,13 @@ extern "C" fn dispatch(f: &mut Frame) -> *mut Frame {
         {
             let mut p = old.p.lock();
             p.stacks &= !old.slot;
+            if group || p.stacks == 0 {
+                for window in p.windows.values() {
+                    if let Some(c) = &window.0 {
+                        c.lock().closed = true
+                    }
+                }
+            }
         }
         if group {
             // Hold old.p until activate() has switched away from the dying CR3.

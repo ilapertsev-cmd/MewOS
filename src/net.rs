@@ -85,18 +85,19 @@ pub fn poll(ticks: u64) {
         None => (),
     }
 }
-pub fn status() {
+pub fn status(out: &mut impl core::fmt::Write) {
     let guard = NET.lock();
-    match guard.as_ref() {
-        Some(n) if n.up => log!(
+    let _ = match guard.as_ref() {
+        Some(n) if n.up => writeln!(
+            out,
             "MewNet DHCP {} DNS {:?} TCP streams={}",
             n.iface.ip_addrs()[0],
             n.dns_server,
             n.active
         ),
-        Some(_) => log!("MewNet waiting for DHCP"),
-        None => log!("MewNet offline"),
-    }
+        Some(_) => writeln!(out, "MewNet waiting for DHCP"),
+        None => writeln!(out, "MewNet offline"),
+    };
 }
 
 #[derive(Default)]
