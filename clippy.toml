@@ -1,0 +1,2 @@
+# Keep the project's lint baseline independent of parent-directory settings.
+msrv = "1.88.0"

@@ -44,7 +44,7 @@ impl Fat {
             files: BTreeMap::new(),
         };
         let root = fs.chain(u32at(&b, 44), None)?;
-        for e in root.chunks_exact(32) {
+        for e in root.as_chunks::<32>().0 {
             if e[0] == 0 {
                 break;
             }
